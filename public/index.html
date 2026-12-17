@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CreaseBid — Multiplayer Cricket Auction Arena</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="toast-container"></div>
+
+  <!-- ==================== VIEW 1: HOME (CREATE / JOIN) ==================== -->
+  <section id="view-home" class="view active">
+    <div class="hero-bg"></div>
+    <div class="home-container">
+      <header class="brand-header">
+        <div class="brand-badge">LIVE MULTIPLAYER DRAFT</div>
+        <h1 class="brand-title">CREASE<span>BID</span></h1>
+        <p class="brand-subtitle">Draft cricket superstars with your purse, outbid your friends in real time, and compare your Best XI.</p>
+      </header>
+
+      <div class="home-grid">
+        <!-- Create Room Card -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <h2>Host an Auction Room</h2>
+            <span class="pill pill-accent">Create</span>
+          </div>
+          <form id="create-form" class="form-stack">
+            <div class="form-row">
+              <label>Your Name
+                <input type="text" id="create-owner" placeholder="e.g. Aarav" required maxlength="20" />
+              </label>
+              <label>Franchise Name
+                <input type="text" id="create-team" placeholder="e.g. Mumbai Mavericks" required maxlength="28" />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label>Team Color
+                <div class="color-picker-row" id="create-colors"></div>
+              </label>
+            </div>
+
+            <div class="settings-grid">
+              <label>Purse (₹ Cr)
+                <select id="setting-purse">
+                  <option value="80">₹80 Cr</option>
+                  <option value="100" selected>₹100 Cr</option>
+                  <option value="120">₹120 Cr</option>
+                </select>
+              </label>
+              <label>Max Squad
+                <select id="setting-squad">
+                  <option value="11">11 Players</option>
+                  <option value="15" selected>15 Players</option>
+                  <option value="18">18 Players</option>
+                </select>
+              </label>
+              <label>Player Pool
+                <select id="setting-pool">
+                  <option value="24">Quick (24)</option>
+                  <option value="40" selected>Standard (40)</option>
+                  <option value="60">Full (60)</option>
+                </select>
+              </label>
+              <label>Bid Timer
+                <select id="setting-timer">
+                  <option value="10">10 sec</option>
+                  <option value="15" selected>15 sec</option>
+                  <option value="20">20 sec</option>
+                </select>
+              </label>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg">Create Auction Room</button>
+          </form>
+        </div>
+
+        <!-- Join Room Card -->
+        <div class="card glass-card">
+          <div class="card-header">
+            <h2>Join Friends' Room</h2>
+            <span class="pill pill-green">Join</span>
+          </div>
+          <form id="join-form" class="form-stack">
+            <label>Room Code
+              <input type="text" id="join-code" placeholder="e.g. X7K9P2" required maxlength="8" class="code-input" />
+            </label>
+            <div class="form-row">
+              <label>Your Name
+                <input type="text" id="join-owner" placeholder="e.g. Riya" required maxlength="20" />
+              </label>
+              <label>Franchise Name
+                <input type="text" id="join-team" placeholder="e.g. Bengaluru Blasters" required maxlength="28" />
+              </label>
+            </div>
+            <label>Team Color
+              <div class="color-picker-row" id="join-colors"></div>
+            </label>
+            <button type="submit" class="btn btn-success btn-lg">Join Auction Room</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 2: WAITING LOBBY ==================== -->
+  <section id="view-lobby" class="view">
+    <div class="lobby-container">
+      <div class="card glass-card lobby-header-card">
+        <div>
+          <span class="pill pill-accent">AUCTION LOBBY</span>
+          <h2>Waiting for Franchises to Join</h2>
+          <p class="muted" id="lobby-settings-summary"></p>
+        </div>
+        <div class="room-code-box">
+          <span class="muted small">ROOM CODE</span>
+          <div class="room-code-display" id="lobby-room-code">------</div>
+          <button id="btn-copy-invite" class="btn btn-outline btn-sm">Copy Invite Link</button>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <div class="card glass-card">
+          <div class="card-header">
+            <h3>Franchises (<span id="lobby-team-count">0</span>/10)</h3>
+            <div class="lobby-actions" id="host-lobby-controls" style="display:none;">
+              <button id="btn-add-ai" class="btn btn-outline btn-sm">+ Add AI Rival</button>
+              <button id="btn-start-auction" class="btn btn-primary btn-sm">Start Auction</button>
+            </div>
+          </div>
+          <div id="lobby-teams-list" class="teams-lobby-list"></div>
+          <p class="muted small" id="guest-waiting-msg" style="display:none; margin-top:12px;">
+            Waiting for the host to start the auction...
+          </p>
+        </div>
+
+        <div class="card glass-card">
+          <div class="card-header">
+            <h3>Lobby Chat</h3>
+          </div>
+          <div id="lobby-chat-messages" class="chat-feed"></div>
+          <form id="lobby-chat-form" class="chat-input-row">
+            <input type="text" id="lobby-chat-input" placeholder="Say hi to your friends..." maxlength="220" />
+            <button type="submit" class="btn btn-primary btn-sm">Send</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VIEW 3: LIVE ARENA / SQUAD / COMPARE ==================== -->
+  <section id="view-arena" class="view">
+    <header class="top-nav">
+      <div class="nav-left">
+        <div class="nav-brand">CREASE<span>BID</span></div>
+        <div class="nav-room-pill">Room: <strong id="arena-room-code">------</strong></div>
+        <div class="nav-progress-pill" id="arena-progress">Lot 0 / 0</div>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-tab active" data-tab="live">Live Auction</button>
+        <button class="nav-tab" data-tab="squad">My Squad</button>
+        <button class="nav-tab" data-tab="compare">Compare Teams</button>
+      </nav>
+
+      <div class="nav-right">
+        <div class="my-purse-pill" id="my-purse-pill">
+          <span class="dot" id="my-team-dot"></span>
+          <span id="my-team-short">---</span>
+          <strong id="my-purse-val">₹0 Cr</strong>
+        </div>
+        <div id="host-arena-controls" class="host-controls" style="display:none;">
+          <button id="btn-pause" class="btn btn-outline btn-xs">Pause</button>
+          <button id="btn-hammer" class="btn btn-outline btn-xs">Hammer</button>
+          <button id="btn-end" class="btn btn-danger btn-xs">End</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- TAB 1: LIVE AUCTION -->
+    <main id="tab-live" class="tab-panel active arena-layout">
+      <!-- Left: Franchises Purse Tracker -->
+      <aside class="panel card glass-card">
+        <div class="panel-header">
+          <h3>Franchises</h3>
+          <span class="muted small">Purse &amp; Squad</span>
+        </div>
+        <div id="arena-teams-list" class="franchise-list"></div>
+      </aside>
+
+      <!-- Center: Player Spotlight & Bidding -->
+      <section class="center-stage">
+        <div id="lot-empty-state" class="card glass-card empty-lot" style="display:none;">
+          <h2>Auction Completed!</h2>
+          <p class="muted">All lots have been processed. Head over to Compare Teams to see who built the strongest XI.</p>
+          <button id="btn-go-compare" class="btn btn-primary">Compare Teams Now</button>
+        </div>
+
+        <div id="lot-active-stage" class="lot-stage">
+          <!-- Player Card -->
+          <div class="card glass-card player-spotlight">
+            <div class="spotlight-top">
+              <div class="spotlight-badges">
+                <span class="pill" id="lot-tier">Marquee</span>
+                <span class="pill role-pill" id="lot-role">BAT</span>
+                <span class="pill pill-overseas" id="lot-overseas" style="display:none;">OVERSEAS</span>
+              </div>
+              <div class="ovr-badge">
+                <span class="ovr-label">OVR</span>
+                <span class="ovr-num" id="lot-rating">95</span>
+              </div>
+            </div>
+
+            <div class="player-identity">
+              <div class="player-avatar" id="lot-avatar">VK</div>
+              <div>
+                <h1 id="lot-name">Player Name</h1>
+                <p class="muted" id="lot-meta">IND • RHB • Right-arm Medium</p>
+              </div>
+              <div class="base-price-box">
+                <span class="muted small">BASE PRICE</span>
+                <strong id="lot-base">₹2.00 Cr</strong>
+              </div>
+            </div>
+
+            <div class="stats-grid" id="lot-stats"></div>
+          </div>
+
+          <!-- Timer & Current Bid -->
+          <div class="card glass-card bidding-console">
+            <div class="bid-status-row">
+              <div class="current-bid-box">
+                <span class="muted small" id="bid-label">CURRENT BID</span>
+                <div class="current-bid-amount" id="lot-current-bid">₹2.00 Cr</div>
+                <div class="highest-bidder" id="lot-highest-bidder">Opening Bid</div>
+              </div>
+
+              <div class="timer-box">
+                <div class="timer-ring" id="timer-ring">
+                  <span id="lot-timer">15</span>
+                </div>
+                <div class="lot-phase-badge" id="lot-phase">OPEN</div>
+              </div>
+            </div>
+
+            <div class="bid-controls">
+              <button id="btn-bid-next" class="btn btn-primary btn-bid-main">
+                BID ₹2.00 Cr
+              </button>
+              <button id="btn-bid-x2" class="btn btn-outline">+2x</button>
+              <button id="btn-bid-x5" class="btn btn-outline">+5x</button>
+              <button id="btn-pass" class="btn btn-ghost">Pass</button>
+            </div>
+            <div class="bid-footer-info">
+              <span id="my-max-bid-info" class="muted small">Max allowed bid: ₹100 Cr</span>
+              <span id="bid-error-inline" class="error-text small"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Bid Feed & Live Chat -->
+      <aside class="panel right-panel">
+        <div class="card glass-card feed-card">
+          <div class="panel-header">
+            <h3>Live Bid Log</h3>
+          </div>
+          <div id="bid-history-list" class="bid-history-list"></div>
+        </div>
+
+        <div class="card glass-card chat-card">
+          <div class="panel-header">
+            <h3>Auction Room Chat</h3>
+          </div>
+          <div id="arena-chat-messages" class="chat-feed"></div>
+          <form id="arena-chat-form" class="chat-input-row">
+            <input type="text" id="arena-chat-input" placeholder="Chat with friends..." maxlength="220" />
+            <button type="submit" class="btn btn-primary btn-sm">Send</button>
+          </form>
+        </div>
+      </aside>
+    </main>
+
+    <!-- TAB 2: MY SQUAD -->
+    <main id="tab-squad" class="tab-panel squad-layout">
+      <div class="card glass-card squad-summary-bar" id="my-squad-summary"></div>
+      <div class="squad-roles-grid" id="my-squad-grid"></div>
+    </main>
+
+    <!-- TAB 3: COMPARE TEAMS -->
+    <main id="tab-compare" class="tab-panel compare-layout">
+      <div class="card glass-card">
+        <div class="panel-header">
+          <h2>Franchise Power Rankings</h2>
+          <span class="muted small">Ranked by Best XI Overall Score &amp; Balance</span>
+        </div>
+        <div id="power-rankings-list" class="rankings-grid"></div>
+      </div>
+
+      <div class="card glass-card">
+        <div class="compare-selector-bar">
+          <h2>Head-to-Head Comparison</h2>
+          <div class="compare-selects">
+            <select id="compare-team-a"></select>
+            <span class="vs-badge">VS</span>
+            <select id="compare-team-b"></select>
+          </div>
+        </div>
+        <div id="h2h-comparison-body"></div>
+      </div>
+    </main>
+  </section>
+
+  <script src="/app.js"></script>
+</body>
+</html>

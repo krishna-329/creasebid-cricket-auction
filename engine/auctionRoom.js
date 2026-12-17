@@ -1,0 +1,530 @@
+const { buildAuctionPool } = require('../data/players');
+
+const FRANCHISE_PRESETS = [
+  { name: 'Mumbai Mavericks', short: 'MM', color: '#0066FF', accent: '#60A5FA' },
+  { name: 'Chennai Challengers', short: 'CC', color: '#F59E0B', accent: '#FDE047' },
+  { name: 'Bengaluru Blasters', short: 'BB', color: '#EF4444', accent: '#FCA5A5' },
+  { name: 'Kolkata Knights', short: 'KK', color: '#8B5CF6', accent: '#C4B5FD' },
+  { name: 'Rajasthan Royals XI', short: 'RR', color: '#EC4899', accent: '#F9A8D4' },
+  { name: 'Delhi Dynamos', short: 'DD', color: '#06B6D4', accent: '#67E8F9' },
+  { name: 'Hyderabad Hawks', short: 'HH', color: '#F97316', accent: '#FDBA74' },
+  { name: 'Punjab Panthers', short: 'PP', color: '#10B981', accent: '#6EE7B7' },
+  { name: 'Gujarat Giants', short: 'GG', color: '#14B8A6', accent: '#5EEAD4' },
+  { name: 'Lucknow Lions', short: 'LL', color: '#6366F1', accent: '#A5B4FC' }
+];
+
+function roundCr(val) {
+  return Math.round(val * 100) / 100;
+}
+
+function getBidIncrement(currentBid) {
+  if (currentBid < 2) return 0.25;
+  if (currentBid < 5) return 0.5;
+  if (currentBid < 10) return 1.0;
+  return 2.0;
+}
+
+function getNextBidAmount(currentBid, basePrice, hasBidder) {
+  if (!hasBidder) return roundCr(basePrice);
+  return roundCr(currentBid + getBidIncrement(currentBid));
+}
+
+function computeTeamAnalysis(team, settings) {
+  const squad = team.squad || [];
+  const roleCounts = { BAT: 0, BOWL: 0, AR: 0, WK: 0 };
+  let overseasCount = 0;
+  let totalRating = 0;
+  let topBuy = null;
+
+  for (const p of squad) {
+    roleCounts[p.role] = (roleCounts[p.role] || 0) + 1;
+    if (p.isOverseas) overseasCount++;
+    totalRating += p.rating;
+    if (!topBuy || p.soldPrice > topBuy.soldPrice) {
+      topBuy = { name: p.name, role: p.role, soldPrice: p.soldPrice, rating: p.rating };
+    }
+  }
+
+  // Pick Best XI respecting maxOverseas and preferring at least 1 WK
+  const sorted = [...squad].sort((a, b) => b.rating - a.rating);
+  const bestXI = [];
+  let xiOverseas = 0;
+
+  // First try to include top WK
+  const bestWK = sorted.find(p => p.role === 'WK' && (!p.isOverseas || xiOverseas < settings.maxOverseas));
+  if (bestWK) {
+    bestXI.push(bestWK);
+    if (bestWK.isOverseas) xiOverseas++;
+  }
+
+  for (const p of sorted) {
+    if (bestXI.length >= 11) break;
+    if (bestXI.some(x => x.id === p.id)) continue;
+    if (p.isOverseas && xiOverseas >= settings.maxOverseas) continue;
+    bestXI.push(p);
+    if (p.isOverseas) xiOverseas++;
+  }
+
+  const xiAvgRating = bestXI.length
+    ? bestXI.reduce((sum, p) => sum + p.rating, 0) / bestXI.length
+    : 0;
+
+  // Batting, Bowling, All-Rounder, Balance sub-scores (0 - 100)
+  const batters = bestXI.filter(p => p.role === 'BAT' || p.role === 'WK' || p.role === 'AR');
+  const bowlers = bestXI.filter(p => p.role === 'BOWL' || p.role === 'AR');
+  const allRounders = bestXI.filter(p => p.role === 'AR');
+
+  const avgOf = (arr) => arr.length ? arr.reduce((s, p) => s + p.rating, 0) / arr.length : 0;
+
+  const battingScore = Math.min(100, Math.round(
+    (avgOf(batters) * 0.75) + (Math.min(batters.length, 6) / 6) * 25
+  ));
+  const bowlingScore = Math.min(100, Math.round(
+    (avgOf(bowlers) * 0.75) + (Math.min(bowlers.length, 5) / 5) * 25
+  ));
+  const allRoundScore = Math.min(100, Math.round(
+    (avgOf(allRounders) * 0.65) + (Math.min(allRounders.length, 3) / 3) * 35
+  ));
+
+  // Balance score checks: 1+ WK, 3+ BAT, 3+ BOWL, 2+ AR, 11+ squad size
+  let balancePts = 0;
+  if (roleCounts.WK >= 1) balancePts += 20;
+  if (roleCounts.BAT >= 3) balancePts += 20;
+  if (roleCounts.BOWL >= 3) balancePts += 20;
+  if (roleCounts.AR >= 2) balancePts += 20;
+  if (squad.length >= Math.min(11, settings.minSquad)) balancePts += 20;
+  else balancePts += Math.round((squad.length / Math.max(1, settings.minSquad)) * 20);
+
+  const overallScore = squad.length === 0
+    ? 0
+    : Math.round(xiAvgRating * 0.55 + (battingScore + bowlingScore + balancePts) / 3 * 0.45);
+
+  const purseSpent = roundCr(settings.purse - team.purseRemaining);
+
+  return {
+    roleCounts,
+    overseasCount,
+    avgRating: squad.length ? roundCr(totalRating / squad.length) : 0,
+    xiAvgRating: roundCr(xiAvgRating),
+    battingScore,
+    bowlingScore,
+    allRoundScore,
+    balanceScore: balancePts,
+    overallScore,
+    purseSpent,
+    topBuy,
+    bestXIIds: bestXI.map(p => p.id)
+  };
+}
+
+class AuctionRoom {
+  constructor(code, hostName, hostTeamName, settings = {}, onBroadcast) {
+    this.code = code;
+    this.onBroadcast = onBroadcast;
+    this.settings = {
+      purse: Number(settings.purse) || 100,
+      maxSquad: Number(settings.maxSquad) || 15,
+      minSquad: Number(settings.minSquad) || 11,
+      maxOverseas: Number(settings.maxOverseas) || 4,
+      bidTimerSeconds: Number(settings.bidTimerSeconds) || 15,
+      poolSize: Number(settings.poolSize) || 40
+    };
+
+    this.status = 'LOBBY'; // LOBBY | LIVE | PAUSED | COMPLETED
+    this.teams = new Map(); // teamId -> team object
+    this.pool = [];
+    this.currentIndex = -1;
+    this.unsoldQueue = [];
+    this.soldHistory = [];
+    this.chatMessages = [];
+
+    // Live lot state
+    this.lot = null; // { player, currentBid, highestBidderId, bidHistory, timeLeft, phase: 'BIDDING'|'GOING_ONCE'|'GOING_TWICE'|'SOLD'|'UNSOLD' }
+    this.timerInterval = null;
+    this.aiTimeout = null;
+    this.nextLotTimeout = null;
+
+    this.hostTeamId = null;
+  }
+
+  addTeam({ teamId, ownerName, teamName, color, isAI = false }) {
+    const preset = FRANCHISE_PRESETS[this.teams.size % FRANCHISE_PRESETS.length];
+    const cleanTeamName = (teamName || preset.name).trim().slice(0, 28);
+    const short = cleanTeamName
+      .split(/\s+/)
+      .map(w => w[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 3) || preset.short;
+
+    const team = {
+      id: teamId,
+      ownerName: (ownerName || 'Player').trim().slice(0, 20),
+      teamName: cleanTeamName,
+      short,
+      color: color || preset.color,
+      isAI,
+      connected: !isAI,
+      purseRemaining: this.settings.purse,
+      squad: []
+    };
+
+    this.teams.set(teamId, team);
+    if (!this.hostTeamId && !isAI) {
+      this.hostTeamId = teamId;
+    }
+    return team;
+  }
+
+  addAITeam() {
+    if (this.teams.size >= 10) return null;
+    const usedNames = new Set([...this.teams.values()].map(t => t.teamName));
+    const preset = FRANCHISE_PRESETS.find(p => !usedNames.has(p.name)) || FRANCHISE_PRESETS[this.teams.size % FRANCHISE_PRESETS.length];
+    const aiId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    return this.addTeam({
+      teamId: aiId,
+      ownerName: 'AI GM',
+      teamName: preset.name,
+      color: preset.color,
+      isAI: true
+    });
+  }
+
+  removeTeam(teamId) {
+    if (this.status !== 'LOBBY') return false;
+    if (teamId === this.hostTeamId) return false;
+    return this.teams.delete(teamId);
+  }
+
+  getMaxBidAllowed(team) {
+    const slotsLeft = this.settings.maxSquad - team.squad.length;
+    if (slotsLeft <= 0) return 0;
+    const minSlotsNeededAfterThis = Math.max(0, (this.settings.minSquad - 1) - team.squad.length);
+    const reserve = minSlotsNeededAfterThis * 0.5; // reserve ₹0.5 Cr per mandatory remaining slot
+    return Math.max(0, roundCr(team.purseRemaining - reserve));
+  }
+
+  canTeamBid(team, player, amount) {
+    if (!team || !player) return { ok: false, reason: 'Invalid team or player' };
+    if (this.status !== 'LIVE' || !this.lot) return { ok: false, reason: 'Auction is not live' };
+    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return { ok: false, reason: 'Lot already closed' };
+    if (this.lot.highestBidderId === team.id) return { ok: false, reason: 'You already hold the highest bid' };
+    if (team.squad.length >= this.settings.maxSquad) return { ok: false, reason: 'Squad is full' };
+
+    const overseasCount = team.squad.filter(p => p.isOverseas).length;
+    if (player.isOverseas && overseasCount >= this.settings.maxOverseas) {
+      return { ok: false, reason: `Overseas limit (${this.settings.maxOverseas}) reached` };
+    }
+
+    const maxBid = this.getMaxBidAllowed(team);
+    if (amount > maxBid) {
+      return { ok: false, reason: `Exceeds max allowed bid (₹${maxBid} Cr)` };
+    }
+    return { ok: true };
+  }
+
+  startAuction() {
+    if (this.status !== 'LOBBY') return false;
+    if (this.teams.size < 2) return false;
+
+    this.pool = buildAuctionPool(this.settings.poolSize);
+    this.currentIndex = -1;
+    this.unsoldQueue = [];
+    this.soldHistory = [];
+    this.status = 'LIVE';
+    this.pushSystemChat('Auction started! Marquee set is up first.');
+    this.nextLot();
+    return true;
+  }
+
+  nextLot() {
+    this.clearTimers();
+    this.currentIndex++;
+
+    if (this.currentIndex >= this.pool.length) {
+      this.endAuction();
+      return;
+    }
+
+    const player = this.pool[this.currentIndex];
+    this.lot = {
+      player,
+      currentBid: player.basePrice,
+      highestBidderId: null,
+      bidHistory: [],
+      passedTeamIds: [],
+      timeLeft: this.settings.bidTimerSeconds,
+      phase: 'BIDDING'
+    };
+
+    this.startLotTimer();
+    this.scheduleAIBid();
+    this.broadcastState();
+  }
+
+  startLotTimer() {
+    clearInterval(this.timerInterval);
+    this.timerInterval = setInterval(() => {
+      if (this.status !== 'LIVE' || !this.lot) return;
+      if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
+
+      this.lot.timeLeft = Math.max(0, this.lot.timeLeft - 1);
+
+      if (this.lot.timeLeft <= 4 && this.lot.timeLeft > 2) {
+        this.lot.phase = 'GOING_ONCE';
+      } else if (this.lot.timeLeft <= 2 && this.lot.timeLeft > 0) {
+        this.lot.phase = 'GOING_TWICE';
+      } else if (this.lot.timeLeft === 0) {
+        this.closeCurrentLot();
+        return;
+      }
+
+      this.broadcastState();
+    }, 1000);
+  }
+
+  placeBid(teamId, customAmount = null) {
+    if (this.status !== 'LIVE' || !this.lot) return { ok: false, reason: 'Auction not live' };
+    const team = this.teams.get(teamId);
+    const minRequired = getNextBidAmount(
+      this.lot.currentBid,
+      this.lot.player.basePrice,
+      Boolean(this.lot.highestBidderId)
+    );
+
+    const bidAmount = customAmount !== null ? roundCr(Number(customAmount)) : minRequired;
+    if (Number.isNaN(bidAmount) || bidAmount < minRequired) {
+      return { ok: false, reason: `Minimum bid is ₹${minRequired} Cr` };
+    }
+
+    const check = this.canTeamBid(team, this.lot.player, bidAmount);
+    if (!check.ok) return check;
+
+    this.lot.currentBid = bidAmount;
+    this.lot.highestBidderId = team.id;
+    this.lot.phase = 'BIDDING';
+    // Reset timer to at least 8s on late bid so friends have a fair chance to respond
+    this.lot.timeLeft = Math.max(this.lot.timeLeft, Math.min(8, this.settings.bidTimerSeconds));
+    this.lot.bidHistory.unshift({
+      teamId: team.id,
+      teamName: team.teamName,
+      short: team.short,
+      color: team.color,
+      amount: bidAmount,
+      at: Date.now()
+    });
+    this.lot.bidHistory = this.lot.bidHistory.slice(0, 12);
+
+    // Clear passed status if a new bid comes in? Keep passed optional, actually allow re-entry on new bid
+    this.lot.passedTeamIds = [];
+
+    this.scheduleAIBid();
+    this.broadcastState();
+    return { ok: true };
+  }
+
+  passLot(teamId) {
+    if (this.status !== 'LIVE' || !this.lot) return;
+    if (this.lot.highestBidderId === teamId) return;
+    if (!this.lot.passedTeamIds.includes(teamId)) {
+      this.lot.passedTeamIds.push(teamId);
+    }
+
+    // If all non-highest-bidder human teams passed and no AI wants to bid, speed up
+    const activeHumans = [...this.teams.values()].filter(t => !t.isAI && t.connected && t.id !== this.lot.highestBidderId);
+    const allHumansPassed = activeHumans.every(t => this.lot.passedTeamIds.includes(t.id));
+    if (allHumansPassed && ![...this.teams.values()].some(t => t.isAI)) {
+      this.lot.timeLeft = Math.min(this.lot.timeLeft, 2);
+    }
+
+    this.broadcastState();
+  }
+
+  scheduleAIBid() {
+    clearTimeout(this.aiTimeout);
+    if (this.status !== 'LIVE' || !this.lot) return;
+    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
+
+    const aiTeams = [...this.teams.values()].filter(t => t.isAI);
+    if (aiTeams.length === 0) return;
+
+    const delay = 1100 + Math.floor(Math.random() * 1400);
+    this.aiTimeout = setTimeout(() => {
+      if (this.status !== 'LIVE' || !this.lot) return;
+      if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
+
+      const player = this.lot.player;
+      const nextBid = getNextBidAmount(
+        this.lot.currentBid,
+        player.basePrice,
+        Boolean(this.lot.highestBidderId)
+      );
+
+      // Estimate AI valuation based on rating and purse
+      const ratingFactor = Math.max(1, (player.rating - 78) * 0.75); // ~3 to 14 Cr
+      const candidates = aiTeams.filter(ai => {
+        const check = this.canTeamBid(ai, player, nextBid);
+        if (!check.ok) return false;
+
+        // Role need multiplier
+        const sameRoleCount = ai.squad.filter(p => p.role === player.role).length;
+        const needBoost = sameRoleCount === 0 ? 1.25 : sameRoleCount >= 4 ? 0.65 : 1.0;
+        const purseScale = ai.purseRemaining / this.settings.purse;
+        const maxWilling = Math.max(player.basePrice, ratingFactor * needBoost * (0.65 + purseScale * 0.7));
+        return nextBid <= maxWilling;
+      });
+
+      if (candidates.length > 0) {
+        const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+        this.placeBid(chosen.id, nextBid);
+      }
+    }, delay);
+  }
+
+  closeCurrentLot() {
+    this.clearTimers();
+    if (!this.lot) return;
+
+    const player = this.lot.player;
+    if (this.lot.highestBidderId) {
+      const winner = this.teams.get(this.lot.highestBidderId);
+      const soldPrice = this.lot.currentBid;
+      winner.purseRemaining = roundCr(winner.purseRemaining - soldPrice);
+      const boughtPlayer = { ...player, soldPrice, boughtBy: winner.teamName };
+      winner.squad.push(boughtPlayer);
+
+      this.lot.phase = 'SOLD';
+      this.soldHistory.unshift({
+        player: boughtPlayer,
+        teamId: winner.id,
+        teamName: winner.teamName,
+        short: winner.short,
+        color: winner.color,
+        soldPrice
+      });
+      this.pushSystemChat(`HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr.`);
+    } else {
+      this.lot.phase = 'UNSOLD';
+      this.unsoldQueue.push(player);
+      this.pushSystemChat(`${player.name} goes UNSOLD.`);
+    }
+
+    this.broadcastState();
+
+    this.nextLotTimeout = setTimeout(() => {
+      if (this.status === 'LIVE') {
+        this.nextLot();
+      }
+    }, 3000);
+  }
+
+  forceHammer() {
+    if (this.status !== 'LIVE' || !this.lot) return;
+    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
+    this.closeCurrentLot();
+  }
+
+  togglePause() {
+    if (this.status === 'LIVE') {
+      this.status = 'PAUSED';
+      this.clearTimers();
+      this.pushSystemChat('Host paused the auction.');
+      this.broadcastState();
+    } else if (this.status === 'PAUSED') {
+      this.status = 'LIVE';
+      this.pushSystemChat('Host resumed the auction.');
+      this.startLotTimer();
+      this.scheduleAIBid();
+      this.broadcastState();
+    }
+  }
+
+  endAuction() {
+    this.clearTimers();
+    this.status = 'COMPLETED';
+    this.lot = null;
+    this.pushSystemChat('Auction completed! Compare your squads and Best XI.');
+    this.broadcastState();
+  }
+
+  pushSystemChat(text) {
+    this.chatMessages.push({
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      system: true,
+      text,
+      at: Date.now()
+    });
+    this.chatMessages = this.chatMessages.slice(-60);
+  }
+
+  pushChat(teamId, text) {
+    const team = this.teams.get(teamId);
+    if (!team) return;
+    const clean = String(text || '').trim().slice(0, 220);
+    if (!clean) return;
+    this.chatMessages.push({
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      system: false,
+      teamId: team.id,
+      ownerName: team.ownerName,
+      teamName: team.teamName,
+      short: team.short,
+      color: team.color,
+      text: clean,
+      at: Date.now()
+    });
+    this.chatMessages = this.chatMessages.slice(-60);
+    this.broadcastState();
+  }
+
+  clearTimers() {
+    clearInterval(this.timerInterval);
+    clearTimeout(this.aiTimeout);
+    clearTimeout(this.nextLotTimeout);
+  }
+
+  getPublicState() {
+    const teamsList = [...this.teams.values()].map(team => ({
+      ...team,
+      maxBidAllowed: this.getMaxBidAllowed(team),
+      analysis: computeTeamAnalysis(team, this.settings)
+    }));
+
+    return {
+      code: this.code,
+      status: this.status,
+      hostTeamId: this.hostTeamId,
+      settings: this.settings,
+      progress: {
+        current: Math.max(0, this.currentIndex + 1),
+        total: this.pool.length
+      },
+      lot: this.lot ? {
+        ...this.lot,
+        nextBidAmount: getNextBidAmount(
+          this.lot.currentBid,
+          this.lot.player.basePrice,
+          Boolean(this.lot.highestBidderId)
+        ),
+        increment: getBidIncrement(this.lot.currentBid)
+      } : null,
+      teams: teamsList,
+      soldHistory: this.soldHistory.slice(0, 20),
+      unsoldCount: this.unsoldQueue.length,
+      chatMessages: this.chatMessages
+    };
+  }
+
+  broadcastState() {
+    if (this.onBroadcast) {
+      this.onBroadcast(this);
+    }
+  }
+}
+
+module.exports = {
+  AuctionRoom,
+  FRANCHISE_PRESETS,
+  getNextBidAmount,
+  getBidIncrement
+};
