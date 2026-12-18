@@ -13,6 +13,17 @@ const FRANCHISE_PRESETS = [
   { name: 'Lucknow Lions', short: 'LL', color: '#6366F1', accent: '#A5B4FC' }
 ];
 
+const AI_PERSONALITIES = [
+  { id: 'AGGRESSIVE', label: 'Star Chaser', aggression: 1.25, roleBias: { BAT: 1.15, AR: 1.2, WK: 1.1, BOWL: 1.0 } },
+  { id: 'VALUE_HUNTER', label: 'Moneyball GM', aggression: 0.85, roleBias: { BAT: 1.0, AR: 1.15, WK: 1.0, BOWL: 1.05 } },
+  { id: 'BOWLING_FIRST', label: 'Pace & Spin', aggression: 1.05, roleBias: { BAT: 0.95, AR: 1.1, WK: 1.0, BOWL: 1.3 } },
+  { id: 'BALANCED', label: 'Balanced GM', aggression: 1.0, roleBias: { BAT: 1.05, AR: 1.1, WK: 1.15, BOWL: 1.05 } }
+];
+
+function sanitizeHexColor(color, fallback = '#10B981') {
+  return /^#[0-9A-Fa-f]{6}$/.test(String(color || '').trim()) ? String(color).trim() : fallback;
+}
+
 function roundCr(val) {
   return Math.round(val * 100) / 100;
 }
@@ -135,12 +146,24 @@ function computeTeamAnalysis(team, settings) {
     : Math.round(xiAvgRating * 0.55 + (battingScore + bowlingScore + balancePts) / 3 * 0.45);
 
   const purseSpent = roundCr(settings.purse - team.purseRemaining);
+  const bench = squad.filter(p => !bestXI.some(x => x.id === p.id));
+  const benchStrength = bench.length
+    ? roundCr(bench.reduce((s, p) => s + p.rating, 0) / bench.length)
+    : 0;
+  const budgetEfficiency = purseSpent > 0
+    ? roundCr((overallScore / purseSpent) * 10)
+    : 0;
+  const hasWK = roleCounts.WK >= 1;
 
   return {
     roleCounts,
     overseasCount,
+    hasWK,
+    xiCount: bestXI.length,
     avgRating: squad.length ? roundCr(totalRating / squad.length) : 0,
     xiAvgRating: roundCr(xiAvgRating),
+    benchStrength,
+    budgetEfficiency,
     battingScore,
     bowlingScore,
     allRoundScore,
@@ -176,7 +199,7 @@ class AuctionRoom {
     this.hostTeamId = null;
   }
 
-  addTeam({ teamId, ownerName, teamName, color, logo = '', isAI = false }) {
+  addTeam({ teamId, ownerName, teamName, color, logo = '', isAI = false, aiPersonality = null }) {
     const preset = FRANCHISE_PRESETS[this.teams.size % FRANCHISE_PRESETS.length];
     const cleanTeamName = (teamName || preset.name).trim().slice(0, 28);
     const short = cleanTeamName
@@ -194,8 +217,9 @@ class AuctionRoom {
       teamName: cleanTeamName,
       short,
       logo: cleanLogo,
-      color: color || preset.color,
+      color: sanitizeHexColor(color, preset.color),
       isAI,
+      aiPersonality,
       connected: !isAI,
       purseRemaining: this.settings.purse,
       squad: []
@@ -212,14 +236,27 @@ class AuctionRoom {
     if (this.teams.size >= 10) return null;
     const usedNames = new Set([...this.teams.values()].map(t => t.teamName));
     const preset = FRANCHISE_PRESETS.find(p => !usedNames.has(p.name)) || FRANCHISE_PRESETS[this.teams.size % FRANCHISE_PRESETS.length];
+    const personality = AI_PERSONALITIES[this.teams.size % AI_PERSONALITIES.length];
     const aiId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     return this.addTeam({
       teamId: aiId,
-      ownerName: 'AI GM',
+      ownerName: personality.label,
       teamName: preset.name,
       color: preset.color,
-      isAI: true
+      isAI: true,
+      aiPersonality: personality
     });
+  }
+
+  claimHost(teamId) {
+    const requester = this.teams.get(teamId);
+    const currentHost = this.teams.get(this.hostTeamId);
+    if (!requester || requester.isAI || !requester.connected) return false;
+    if (currentHost && currentHost.connected) return false;
+    this.hostTeamId = teamId;
+    this.pushSystemChat(`${requester.ownerName} (${requester.teamName}) is now the room host.`);
+    this.broadcastState();
+    return true;
   }
 
   removeTeam(teamId) {
@@ -402,17 +439,28 @@ class AuctionRoom {
         this.settings.incrementMode
       );
 
-      // Estimate AI valuation based on rating and purse
-      const ratingFactor = Math.max(1, (player.rating - 78) * 0.75); // ~3 to 14 Cr
+      // Estimate AI valuation using personality, role needs, purse, and squad urgency
+      const ratingFactor = Math.max(1.2, (player.rating - 77) * 0.78);
+      const lotsRemaining = Math.max(1, this.pool.length - this.currentIndex);
       const candidates = aiTeams.filter(ai => {
         const check = this.canTeamBid(ai, player, nextBid);
         if (!check.ok) return false;
 
-        // Role need multiplier
+        const pers = ai.aiPersonality || AI_PERSONALITIES[3];
+        const roleTargets = { BAT: 4, BOWL: 4, AR: 3, WK: 2 };
         const sameRoleCount = ai.squad.filter(p => p.role === player.role).length;
-        const needBoost = sameRoleCount === 0 ? 1.25 : sameRoleCount >= 4 ? 0.65 : 1.0;
+        const target = roleTargets[player.role] || 3;
+        const needBoost = sameRoleCount === 0 ? 1.3 : sameRoleCount < target ? 1.05 : 0.6;
+
+        const slotsNeededForMin = Math.max(0, this.settings.minSquad - ai.squad.length);
+        const urgencyBoost = slotsNeededForMin > 0 && lotsRemaining <= slotsNeededForMin + 4 ? 1.35 : 1.0;
+
         const purseScale = ai.purseRemaining / this.settings.purse;
-        const maxWilling = Math.max(player.basePrice, ratingFactor * needBoost * (0.65 + purseScale * 0.7));
+        const roleBias = (pers.roleBias && pers.roleBias[player.role]) || 1.0;
+        const maxWilling = Math.min(
+          this.getMaxBidAllowed(ai),
+          Math.max(player.basePrice, ratingFactor * pers.aggression * roleBias * needBoost * urgencyBoost * (0.6 + purseScale * 0.7))
+        );
         return nextBid <= maxWilling;
       });
 
@@ -479,6 +527,19 @@ class AuctionRoom {
       this.scheduleAIBid();
       this.broadcastState();
     }
+  }
+
+  startUnsoldRound() {
+    if (this.unsoldQueue.length === 0) return false;
+    if (!['COMPLETED', 'LIVE'].includes(this.status)) return false;
+    this.clearTimers();
+    this.pool = [...this.unsoldQueue];
+    this.unsoldQueue = [];
+    this.currentIndex = -1;
+    this.status = 'LIVE';
+    this.pushSystemChat(`Accelerated Unsold Round started with ${this.pool.length} players!`);
+    this.nextLot();
+    return true;
   }
 
   endAuction() {

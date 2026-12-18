@@ -50,9 +50,20 @@ function broadcastRoomState(room) {
 }
 
 wss.on('connection', (ws) => {
-  clientMeta.set(ws, { roomCode: null, teamId: null });
+  clientMeta.set(ws, { roomCode: null, teamId: null, msgTimestamps: [], lastChatAt: 0 });
 
   ws.on('message', (raw) => {
+    const meta = clientMeta.get(ws);
+    if (!meta) return;
+
+    // Rate limit: max 20 messages per 2 seconds per socket
+    const now = Date.now();
+    meta.msgTimestamps = meta.msgTimestamps.filter(ts => now - ts < 2000);
+    if (meta.msgTimestamps.length >= 20) {
+      return send(ws, 'ERROR', { message: 'Too many requests. Please slow down.' });
+    }
+    meta.msgTimestamps.push(now);
+
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -60,21 +71,25 @@ wss.on('connection', (ws) => {
       return send(ws, 'ERROR', { message: 'Invalid JSON payload' });
     }
 
-    const meta = clientMeta.get(ws);
-
     switch (msg.type) {
       case 'CREATE_ROOM': {
+        const ownerName = String(msg.ownerName || '').trim();
+        const teamName = String(msg.teamName || '').trim();
+        if (!ownerName || !teamName) {
+          return send(ws, 'ERROR', { message: 'Owner name and franchise name are required.' });
+        }
         const check = validateSettings(msg.settings || {});
         if (!check.ok) {
           return send(ws, 'ERROR', { message: check.reason });
         }
         const code = generateRoomCode();
-        const room = new AuctionRoom(code, msg.ownerName, msg.teamName, check.settings, broadcastRoomState);
+        const room = new AuctionRoom(code, ownerName, teamName, check.settings, broadcastRoomState);
+        room.lastActivityAt = now;
         const teamId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         room.addTeam({
           teamId,
-          ownerName: msg.ownerName || 'Host',
-          teamName: msg.teamName,
+          ownerName,
+          teamName,
           color: msg.color,
           logo: msg.logo,
           isAI: false
@@ -112,11 +127,18 @@ wss.on('connection', (ws) => {
           return send(ws, 'ERROR', { message: 'Room is full (max 10 franchises).' });
         }
 
+        const ownerName = String(msg.ownerName || '').trim();
+        const teamName = String(msg.teamName || '').trim();
+        if (!ownerName || !teamName) {
+          return send(ws, 'ERROR', { message: 'Owner name and franchise name are required.' });
+        }
+
         const teamId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        room.lastActivityAt = now;
         room.addTeam({
           teamId,
-          ownerName: msg.ownerName || 'Player',
-          teamName: msg.teamName,
+          ownerName,
+          teamName,
           color: msg.color,
           logo: msg.logo,
           isAI: false
@@ -199,9 +221,29 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'START_UNSOLD_ROUND': {
+        const room = rooms.get(meta.roomCode);
+        if (!room || room.hostTeamId !== meta.teamId) return;
+        if (!room.startUnsoldRound()) {
+          send(ws, 'ERROR', { message: 'No unsold players available.' });
+        }
+        break;
+      }
+
+      case 'CLAIM_HOST': {
+        const room = rooms.get(meta.roomCode);
+        if (!room) return;
+        if (!room.claimHost(meta.teamId)) {
+          send(ws, 'ERROR', { message: 'Host is currently online.' });
+        }
+        break;
+      }
+
       case 'SEND_CHAT': {
         const room = rooms.get(meta.roomCode);
         if (!room) return;
+        if (now - meta.lastChatAt < 500) return;
+        meta.lastChatAt = now;
         room.pushChat(meta.teamId, msg.text);
         break;
       }
@@ -223,6 +265,18 @@ wss.on('connection', (ws) => {
     clientMeta.delete(ws);
   });
 });
+
+// Clean up abandoned rooms every 5 minutes (no connected humans for > 30 minutes)
+setInterval(() => {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [code, room] of rooms.entries()) {
+    const anyHumanConnected = [...room.teams.values()].some(t => !t.isAI && t.connected);
+    if (!anyHumanConnected && (room.lastActivityAt || 0) < cutoff) {
+      room.clearTimers();
+      rooms.delete(code);
+    }
+  }
+}, 5 * 60 * 1000).unref();
 
 server.listen(PORT, () => {
   console.log(`Cricket Auction Arena running at http://localhost:${PORT}`);

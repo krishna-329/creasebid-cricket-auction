@@ -309,9 +309,12 @@
             </div>
           </div>
           <div id="lobby-teams-list" class="teams-lobby-grid"></div>
-          <p class="muted small" id="guest-waiting-msg" style="display:none; margin-top:12px;">
-            Waiting for the host to start the auction...
-          </p>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;">
+            <p class="muted small" id="guest-waiting-msg" style="display:none;">
+              Waiting for the host to start the auction...
+            </p>
+            <button id="btn-lobby-claim-host" class="btn btn-outline btn-xs" style="display:none;">Claim Host (Host Offline)</button>
+          </div>
         </div>
 
         <div class="card glass-card">
@@ -354,6 +357,7 @@
           <button id="btn-hammer" class="btn btn-outline btn-xs">Hammer</button>
           <button id="btn-end" class="btn btn-danger btn-xs">End</button>
         </div>
+        <button id="btn-arena-claim-host" class="btn btn-outline btn-xs" style="display:none;">Claim Host</button>
       </div>
     </header>
 
@@ -370,8 +374,11 @@
       <section class="center-stage">
         <div id="lot-empty-state" class="card glass-card empty-lot" style="display:none;">
           <h2>Auction Completed!</h2>
-          <p class="muted">All lots have been processed. Head over to Compare Teams to see who built the strongest XI.</p>
-          <button id="btn-go-compare" class="btn btn-primary">Compare Teams Now</button>
+          <p class="muted" id="empty-lot-desc">All lots have been processed. Head over to Compare Teams to see who built the strongest XI.</p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+            <button id="btn-unsold-round" class="btn btn-outline" style="display:none;">Run Unsold Round</button>
+            <button id="btn-go-compare" class="btn btn-primary">Compare Teams Now</button>
+          </div>
         </div>
 
         <div id="lot-active-stage" class="lot-stage">

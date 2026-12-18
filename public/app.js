@@ -14,7 +14,9 @@ const state = {
   selectedJoinColor: TEAM_COLORS[1],
   selectedCreateLogo: '',
   selectedJoinLogo: '',
-  activeTab: 'live'
+  activeTab: 'live',
+  lastLotPlayerId: null,
+  lastHighestBidderId: null
 };
 
 // ==================== INIT & COLOR/LOGO PICKERS ====================
@@ -166,6 +168,24 @@ function connectWS(onOpenCallback) {
     }
 
     if (msg.type === 'ROOM_STATE') {
+      const prevLotId = state.lastLotPlayerId;
+      const prevLeader = state.lastHighestBidderId;
+      const newLot = msg.state?.lot;
+
+      if (
+        newLot &&
+        prevLotId === newLot.player.id &&
+        prevLeader === state.teamId &&
+        newLot.highestBidderId &&
+        newLot.highestBidderId !== state.teamId &&
+        !['SOLD', 'UNSOLD'].includes(newLot.phase)
+      ) {
+        const outbidder = msg.state.teams.find(t => t.id === newLot.highestBidderId);
+        showToast(`Outbid on ${newLot.player.name}! ${outbidder ? outbidder.teamName : 'Rival'} bid ${formatCr(newLot.currentBid)}`, true);
+      }
+
+      state.lastLotPlayerId = newLot ? newLot.player.id : null;
+      state.lastHighestBidderId = newLot ? newLot.highestBidderId : null;
       state.room = msg.state;
       if (msg.yourTeamId) state.teamId = msg.yourTeamId;
       renderRoom();
@@ -276,6 +296,9 @@ document.getElementById('btn-go-compare').addEventListener('click', () => {
 document.getElementById('btn-pause').addEventListener('click', () => sendAction('TOGGLE_PAUSE'));
 document.getElementById('btn-hammer').addEventListener('click', () => sendAction('FORCE_HAMMER'));
 document.getElementById('btn-end').addEventListener('click', () => sendAction('END_AUCTION'));
+document.getElementById('btn-unsold-round')?.addEventListener('click', () => sendAction('START_UNSOLD_ROUND'));
+document.getElementById('btn-lobby-claim-host')?.addEventListener('click', () => sendAction('CLAIM_HOST'));
+document.getElementById('btn-arena-claim-host')?.addEventListener('click', () => sendAction('CLAIM_HOST'));
 
 document.getElementById('btn-bid-next').addEventListener('click', () => {
   const lot = state.room?.lot;
@@ -336,8 +359,13 @@ function renderLobby(room) {
   document.getElementById('lobby-settings-summary').textContent =
     `Purse: ₹${room.settings.purse} Cr • Squad: ${room.settings.minSquad}–${room.settings.maxSquad} • Max Overseas: ${room.settings.maxOverseas} • Pool: ${room.settings.poolSize} Players (${room.settings.format})`;
 
+  const hostTeam = room.teams.find(t => t.id === room.hostTeamId);
+  const hostOffline = hostTeam && !hostTeam.connected && !isHost;
+
   document.getElementById('host-lobby-controls').style.display = isHost ? 'flex' : 'none';
   document.getElementById('guest-waiting-msg').style.display = isHost ? 'none' : 'block';
+  const lobbyClaimBtn = document.getElementById('btn-lobby-claim-host');
+  if (lobbyClaimBtn) lobbyClaimBtn.style.display = hostOffline ? 'inline-flex' : 'none';
 
   const list = document.getElementById('lobby-teams-list');
   list.innerHTML = room.teams.map(t => {
@@ -389,7 +417,11 @@ function renderArenaHeader(room) {
     document.getElementById('my-purse-val').textContent = formatCr(myTeam.purseRemaining);
   }
 
+  const hostTeam = room.teams.find(t => t.id === room.hostTeamId);
+  const hostOffline = hostTeam && !hostTeam.connected && !isHost;
   document.getElementById('host-arena-controls').style.display = isHost ? 'flex' : 'none';
+  const arenaClaimBtn = document.getElementById('btn-arena-claim-host');
+  if (arenaClaimBtn) arenaClaimBtn.style.display = hostOffline ? 'inline-flex' : 'none';
   document.getElementById('btn-pause').textContent = room.status === 'PAUSED' ? 'Resume' : 'Pause';
 }
 
@@ -425,6 +457,18 @@ function renderLiveTab(room) {
   if (!lot || room.status === 'COMPLETED') {
     document.getElementById('lot-active-stage').style.display = 'none';
     document.getElementById('lot-empty-state').style.display = 'flex';
+    const isHost = room.hostTeamId === state.teamId;
+    const unsoldBtn = document.getElementById('btn-unsold-round');
+    if (unsoldBtn) {
+      unsoldBtn.style.display = isHost && room.unsoldCount > 0 ? 'inline-flex' : 'none';
+      unsoldBtn.textContent = `Run Unsold Round (${room.unsoldCount})`;
+    }
+    const desc = document.getElementById('empty-lot-desc');
+    if (desc) {
+      desc.textContent = room.unsoldCount > 0
+        ? `Main pool completed (${room.unsoldCount} unsold players). Host can run an accelerated Unsold Round or compare squads now.`
+        : 'All lots have been processed. Head over to Compare Teams to see who built the strongest XI.';
+    }
   } else {
     document.getElementById('lot-active-stage').style.display = 'flex';
     document.getElementById('lot-empty-state').style.display = 'none';
@@ -594,7 +638,10 @@ function renderCompareTab() {
         </div>
       </div>
       <div class="muted small">
-        BAT ${t.analysis.battingScore} • BOWL ${t.analysis.bowlingScore} • AR ${t.analysis.allRoundScore} • Left: ${formatCr(t.purseRemaining)}
+        BAT ${t.analysis.battingScore} • BOWL ${t.analysis.bowlingScore} • AR ${t.analysis.allRoundScore} • Bench ${t.analysis.benchStrength || '-'}
+      </div>
+      <div class="muted small" style="margin-top:4px;">
+        XI Avg ${t.analysis.xiAvgRating} • WK ${t.analysis.hasWK ? '✓' : '✗'} • OS ${t.analysis.overseasCount}/${room.settings.maxOverseas} • Left ${formatCr(t.purseRemaining)}
       </div>
     </div>
   `).join('');
@@ -623,6 +670,7 @@ function renderCompareTab() {
     { label: 'Bowling Attack', a: teamA.analysis.bowlingScore, b: teamB.analysis.bowlingScore, max: 100 },
     { label: 'All-Round Depth', a: teamA.analysis.allRoundScore, b: teamB.analysis.allRoundScore, max: 100 },
     { label: 'Squad Balance', a: teamA.analysis.balanceScore, b: teamB.analysis.balanceScore, max: 100 },
+    { label: 'Bench Strength', a: teamA.analysis.benchStrength, b: teamB.analysis.benchStrength, max: 100 },
     { label: 'Purse Spent (Cr)', a: teamA.analysis.purseSpent, b: teamB.analysis.purseSpent, max: room.settings.purse }
   ];
 
