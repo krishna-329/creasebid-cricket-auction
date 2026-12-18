@@ -1,7 +1,9 @@
 const TEAM_COLORS = [
-  '#0066FF', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899',
-  '#06B6D4', '#F97316', '#10B981', '#14B8A6', '#6366F1'
+  '#10B981', '#0066FF', '#F59E0B', '#EF4444', '#8B5CF6',
+  '#EC4899', '#06B6D4', '#F97316', '#14B8A6', '#6366F1'
 ];
+
+const TEAM_LOGOS = ['', '🏏', '🦁', '⚡', '🔥', '👑', '🦅'];
 
 const state = {
   ws: null,
@@ -9,13 +11,16 @@ const state = {
   teamId: null,
   room: null,
   selectedCreateColor: TEAM_COLORS[0],
-  selectedJoinColor: TEAM_COLORS[2],
+  selectedJoinColor: TEAM_COLORS[1],
+  selectedCreateLogo: '',
+  selectedJoinLogo: '',
   activeTab: 'live'
 };
 
-// ==================== INIT & COLOR PICKERS ====================
+// ==================== INIT & COLOR/LOGO PICKERS ====================
 function renderColorPicker(containerId, selectedColor, onSelect) {
   const el = document.getElementById(containerId);
+  if (!el) return;
   el.innerHTML = '';
   TEAM_COLORS.forEach(color => {
     const swatch = document.createElement('div');
@@ -29,8 +34,73 @@ function renderColorPicker(containerId, selectedColor, onSelect) {
   });
 }
 
+function renderLogoPicker(containerId, selectedLogo, onSelect) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.innerHTML = '';
+  TEAM_LOGOS.forEach(logo => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `logo-chip ${logo === selectedLogo ? 'selected' : ''}`;
+    chip.textContent = logo || 'AB';
+    chip.title = logo ? `Use ${logo}` : 'Use team initials';
+    chip.onclick = () => {
+      onSelect(logo);
+      renderLogoPicker(containerId, logo, onSelect);
+    };
+    el.appendChild(chip);
+  });
+}
+
 renderColorPicker('create-colors', state.selectedCreateColor, c => state.selectedCreateColor = c);
 renderColorPicker('join-colors', state.selectedJoinColor, c => state.selectedJoinColor = c);
+renderLogoPicker('create-logos', state.selectedCreateLogo, l => state.selectedCreateLogo = l);
+renderLogoPicker('join-logos', state.selectedJoinLogo, l => state.selectedJoinLogo = l);
+
+// Hero/Nav focus helpers
+document.getElementById('hero-create-btn')?.addEventListener('click', () => {
+  setTimeout(() => document.getElementById('create-owner')?.focus(), 250);
+});
+document.getElementById('nav-create-jump')?.addEventListener('click', () => {
+  setTimeout(() => document.getElementById('create-owner')?.focus(), 250);
+});
+document.getElementById('hero-join-btn')?.addEventListener('click', () => {
+  setTimeout(() => document.getElementById('join-code')?.focus(), 250);
+});
+document.getElementById('nav-join-jump')?.addEventListener('click', () => {
+  setTimeout(() => document.getElementById('join-code')?.focus(), 250);
+});
+
+function readCreateSettings() {
+  return {
+    purse: Number(document.getElementById('setting-purse').value),
+    maxSquad: Number(document.getElementById('setting-squad').value),
+    minSquad: Number(document.getElementById('setting-min-squad').value),
+    bidTimerSeconds: Number(document.getElementById('setting-timer').value),
+    incrementMode: document.getElementById('setting-increment').value,
+    format: document.getElementById('setting-format').value,
+    poolSize: Number(document.getElementById('setting-pool').value),
+    categoryFilter: document.getElementById('setting-category').value,
+    roleFilter: document.getElementById('setting-role').value,
+    maxOverseas: Number(document.getElementById('setting-overseas').value)
+  };
+}
+
+function updateConfigSummary() {
+  const el = document.getElementById('create-config-summary');
+  if (!el) return;
+  const s = readCreateSettings();
+  el.innerHTML = `
+    <span><strong>Purse:</strong> ₹${s.purse} Cr</span>
+    <span><strong>Squad:</strong> ${s.minSquad}–${s.maxSquad}</span>
+    <span><strong>Timer:</strong> ${s.bidTimerSeconds}s (${s.incrementMode.toLowerCase()})</span>
+    <span><strong>Pool:</strong> ${s.poolSize} players • Max ${s.maxOverseas} OS</span>
+  `;
+}
+
+['setting-purse', 'setting-squad', 'setting-min-squad', 'setting-timer', 'setting-increment', 'setting-format', 'setting-pool', 'setting-category', 'setting-role', 'setting-overseas']
+  .forEach(id => document.getElementById(id)?.addEventListener('change', updateConfigSummary));
+updateConfigSummary();
 
 // Check ?room=CODE in URL
 const urlParams = new URLSearchParams(window.location.search);
@@ -138,18 +208,14 @@ document.getElementById('create-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const ownerName = document.getElementById('create-owner').value.trim();
   const teamName = document.getElementById('create-team').value.trim();
-  const settings = {
-    purse: Number(document.getElementById('setting-purse').value),
-    maxSquad: Number(document.getElementById('setting-squad').value),
-    poolSize: Number(document.getElementById('setting-pool').value),
-    bidTimerSeconds: Number(document.getElementById('setting-timer').value)
-  };
+  const settings = readCreateSettings();
 
   connectWS(() => {
     sendAction('CREATE_ROOM', {
       ownerName,
       teamName,
       color: state.selectedCreateColor,
+      logo: state.selectedCreateLogo,
       settings
     });
   });
@@ -166,7 +232,8 @@ document.getElementById('join-form').addEventListener('submit', (e) => {
       code,
       ownerName,
       teamName,
-      color: state.selectedJoinColor
+      color: state.selectedJoinColor,
+      logo: state.selectedJoinLogo
     });
   });
 });
@@ -267,26 +334,39 @@ function renderLobby(room) {
   document.getElementById('lobby-room-code').textContent = room.code;
   document.getElementById('lobby-team-count').textContent = room.teams.length;
   document.getElementById('lobby-settings-summary').textContent =
-    `Purse: ₹${room.settings.purse} Cr • Max Squad: ${room.settings.maxSquad} • Max Overseas: ${room.settings.maxOverseas} • Pool: ${room.settings.poolSize} Players`;
+    `Purse: ₹${room.settings.purse} Cr • Squad: ${room.settings.minSquad}–${room.settings.maxSquad} • Max Overseas: ${room.settings.maxOverseas} • Pool: ${room.settings.poolSize} Players (${room.settings.format})`;
 
   document.getElementById('host-lobby-controls').style.display = isHost ? 'flex' : 'none';
   document.getElementById('guest-waiting-msg').style.display = isHost ? 'none' : 'block';
 
   const list = document.getElementById('lobby-teams-list');
-  list.innerHTML = room.teams.map(t => `
-    <div class="lobby-team-item">
-      <div class="team-badge-left">
-        <div class="team-crest" style="background:${t.color}">${t.short}</div>
-        <div>
-          <strong>${escapeHtml(t.teamName)} ${t.id === state.teamId ? '<span class="pill pill-accent">You</span>' : ''}</strong>
-          <div class="muted small">${escapeHtml(t.ownerName)} ${t.isAI ? '• AI Bot' : ''} ${t.id === room.hostTeamId ? '• Host' : ''}</div>
+  list.innerHTML = room.teams.map(t => {
+    const crest = t.logo ? escapeHtml(t.logo) : escapeHtml(t.short);
+    const isOnline = t.isAI || t.connected;
+    return `
+      <div class="lobby-franchise-card">
+        <div class="lobby-franchise-top">
+          <div class="team-crest" style="background:${t.color}">${crest}</div>
+          <div style="min-width:0;flex:1;">
+            <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(t.teamName)}</strong>
+            <div class="muted small">${escapeHtml(t.ownerName)}</div>
+          </div>
+          ${t.id === state.teamId ? '<span class="pill pill-accent">You</span>' : ''}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${t.id === room.hostTeamId ? '<span class="pill pill-gold">Host</span>' : ''}
+          ${t.isAI ? '<span class="pill">AI Rival</span>' : ''}
+          <span class="pill">${formatCr(t.purseRemaining)}</span>
+        </div>
+        <div class="lobby-franchise-meta">
+          <span><span class="status-dot ${isOnline ? 'online' : 'offline'}"></span>${t.isAI ? 'AI Ready' : (t.connected ? 'Online' : 'Offline')}</span>
+          ${isHost && t.id !== room.hostTeamId
+            ? `<button class="btn btn-danger btn-xs" onclick="removeTeam('${t.id}')">Remove</button>`
+            : '<span class="muted">Ready</span>'}
         </div>
       </div>
-      <div>
-        ${isHost && t.id !== room.hostTeamId ? `<button class="btn btn-danger btn-xs" onclick="removeTeam('${t.id}')">Remove</button>` : ''}
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
 
   renderChat('lobby-chat-messages', room.chatMessages);
 }

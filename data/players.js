@@ -375,13 +375,30 @@ const PLAYERS = [
   }
 ];
 
-function buildAuctionPool(poolSize = 40) {
-  const marquee = PLAYERS.filter(p => p.tier === 'Marquee');
-  const others = PLAYERS.filter(p => p.tier !== 'Marquee');
+function buildAuctionPool(poolSize = 40, options = {}) {
+  const { categoryFilter = 'ALL', roleFilter = 'ALL' } = options;
 
-  // Shuffle within role groups or keep tiered order with slight shuffle
+  let filtered = [...PLAYERS];
+  if (categoryFilter === 'ELITE') {
+    filtered = filtered.filter(p => p.tier === 'Marquee' || p.tier === 'Tier 1');
+  } else if (categoryFilter === 'DOMESTIC_ONLY') {
+    filtered = filtered.filter(p => !p.isOverseas);
+  }
+
+  if (roleFilter === 'BAT_AR') {
+    filtered = filtered.filter(p => p.role === 'BAT' || p.role === 'AR' || p.role === 'WK');
+  } else if (roleFilter === 'BOWL_AR') {
+    filtered = filtered.filter(p => p.role === 'BOWL' || p.role === 'AR');
+  }
+
+  // Fallback if filter is too narrow
+  if (filtered.length < 12) filtered = [...PLAYERS];
+
+  const marquee = filtered.filter(p => p.tier === 'Marquee');
+  const others = filtered.filter(p => p.tier !== 'Marquee');
+
   const shuffledOthers = [...others].sort(() => Math.random() - 0.5);
-  const selected = [...marquee, ...shuffledOthers].slice(0, Math.min(poolSize, PLAYERS.length));
+  const selected = [...marquee, ...shuffledOthers].slice(0, Math.min(poolSize, filtered.length));
 
   // Order by set: Marquee -> BAT -> AR -> WK -> BOWL
   const setOrder = { Marquee: 0, BAT: 1, AR: 2, WK: 3, BOWL: 4 };

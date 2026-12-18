@@ -2,7 +2,7 @@ const http = require('http');
 const path = require('path');
 const express = require('express');
 const { WebSocketServer } = require('ws');
-const { AuctionRoom, FRANCHISE_PRESETS } = require('./engine/auctionRoom');
+const { AuctionRoom, FRANCHISE_PRESETS, validateSettings } = require('./engine/auctionRoom');
 
 const PORT = process.env.PORT || 3000;
 
@@ -64,14 +64,19 @@ wss.on('connection', (ws) => {
 
     switch (msg.type) {
       case 'CREATE_ROOM': {
+        const check = validateSettings(msg.settings || {});
+        if (!check.ok) {
+          return send(ws, 'ERROR', { message: check.reason });
+        }
         const code = generateRoomCode();
-        const room = new AuctionRoom(code, msg.ownerName, msg.teamName, msg.settings, broadcastRoomState);
+        const room = new AuctionRoom(code, msg.ownerName, msg.teamName, check.settings, broadcastRoomState);
         const teamId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         room.addTeam({
           teamId,
           ownerName: msg.ownerName || 'Host',
           teamName: msg.teamName,
           color: msg.color,
+          logo: msg.logo,
           isAI: false
         });
         rooms.set(code, room);
@@ -113,6 +118,7 @@ wss.on('connection', (ws) => {
           ownerName: msg.ownerName || 'Player',
           teamName: msg.teamName,
           color: msg.color,
+          logo: msg.logo,
           isAI: false
         });
         meta.roomCode = code;

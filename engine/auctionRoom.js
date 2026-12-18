@@ -17,16 +17,51 @@ function roundCr(val) {
   return Math.round(val * 100) / 100;
 }
 
-function getBidIncrement(currentBid) {
-  if (currentBid < 2) return 0.25;
-  if (currentBid < 5) return 0.5;
-  if (currentBid < 10) return 1.0;
-  return 2.0;
+function getBidIncrement(currentBid, incrementMode = 'STANDARD') {
+  const mult = incrementMode === 'FAST' ? 2 : incrementMode === 'HIGH' ? 2.5 : 1;
+  if (currentBid < 2) return roundCr(0.25 * mult);
+  if (currentBid < 5) return roundCr(0.5 * mult);
+  if (currentBid < 10) return roundCr(1.0 * mult);
+  return roundCr(2.0 * mult);
 }
 
-function getNextBidAmount(currentBid, basePrice, hasBidder) {
+function getNextBidAmount(currentBid, basePrice, hasBidder, incrementMode = 'STANDARD') {
   if (!hasBidder) return roundCr(basePrice);
-  return roundCr(currentBid + getBidIncrement(currentBid));
+  return roundCr(currentBid + getBidIncrement(currentBid, incrementMode));
+}
+
+function validateSettings(raw = {}) {
+  const purse = Math.min(200, Math.max(40, Number(raw.purse) || 100));
+  const maxSquad = Math.min(25, Math.max(11, Math.floor(Number(raw.maxSquad) || 15)));
+  const minSquad = Math.min(maxSquad, Math.max(6, Math.floor(Number(raw.minSquad) || 11)));
+  const maxOverseas = Math.min(maxSquad, Math.max(2, Math.floor(Number(raw.maxOverseas) || 4)));
+  const bidTimerSeconds = Math.min(30, Math.max(8, Math.floor(Number(raw.bidTimerSeconds) || 15)));
+  const poolSize = Math.min(60, Math.max(15, Math.floor(Number(raw.poolSize) || 40)));
+  const incrementMode = ['STANDARD', 'FAST', 'HIGH'].includes(raw.incrementMode) ? raw.incrementMode : 'STANDARD';
+  const format = ['STANDARD', 'MEGA'].includes(raw.format) ? raw.format : 'STANDARD';
+  const categoryFilter = ['ALL', 'ELITE', 'DOMESTIC_ONLY'].includes(raw.categoryFilter) ? raw.categoryFilter : 'ALL';
+  const roleFilter = ['ALL', 'BAT_AR', 'BOWL_AR'].includes(raw.roleFilter) ? raw.roleFilter : 'ALL';
+
+  // Ensure purse can cover minSquad * 0.5 Cr base reserve
+  if (purse < minSquad * 0.5) {
+    return { ok: false, reason: `Purse (₹${purse} Cr) is too low for min squad of ${minSquad} players.` };
+  }
+
+  return {
+    ok: true,
+    settings: {
+      purse,
+      maxSquad,
+      minSquad,
+      maxOverseas,
+      bidTimerSeconds,
+      poolSize,
+      incrementMode,
+      format,
+      categoryFilter,
+      roleFilter
+    }
+  };
 }
 
 function computeTeamAnalysis(team, settings) {
@@ -121,14 +156,8 @@ class AuctionRoom {
   constructor(code, hostName, hostTeamName, settings = {}, onBroadcast) {
     this.code = code;
     this.onBroadcast = onBroadcast;
-    this.settings = {
-      purse: Number(settings.purse) || 100,
-      maxSquad: Number(settings.maxSquad) || 15,
-      minSquad: Number(settings.minSquad) || 11,
-      maxOverseas: Number(settings.maxOverseas) || 4,
-      bidTimerSeconds: Number(settings.bidTimerSeconds) || 15,
-      poolSize: Number(settings.poolSize) || 40
-    };
+    const validated = validateSettings(settings);
+    this.settings = validated.ok ? validated.settings : validateSettings({}).settings;
 
     this.status = 'LOBBY'; // LOBBY | LIVE | PAUSED | COMPLETED
     this.teams = new Map(); // teamId -> team object
@@ -147,7 +176,7 @@ class AuctionRoom {
     this.hostTeamId = null;
   }
 
-  addTeam({ teamId, ownerName, teamName, color, isAI = false }) {
+  addTeam({ teamId, ownerName, teamName, color, logo = '', isAI = false }) {
     const preset = FRANCHISE_PRESETS[this.teams.size % FRANCHISE_PRESETS.length];
     const cleanTeamName = (teamName || preset.name).trim().slice(0, 28);
     const short = cleanTeamName
@@ -157,11 +186,14 @@ class AuctionRoom {
       .toUpperCase()
       .slice(0, 3) || preset.short;
 
+    const cleanLogo = String(logo || '').trim().slice(0, 4);
+
     const team = {
       id: teamId,
       ownerName: (ownerName || 'Player').trim().slice(0, 20),
       teamName: cleanTeamName,
       short,
+      logo: cleanLogo,
       color: color || preset.color,
       isAI,
       connected: !isAI,
@@ -227,7 +259,10 @@ class AuctionRoom {
     if (this.status !== 'LOBBY') return false;
     if (this.teams.size < 2) return false;
 
-    this.pool = buildAuctionPool(this.settings.poolSize);
+    this.pool = buildAuctionPool(this.settings.poolSize, {
+      categoryFilter: this.settings.categoryFilter,
+      roleFilter: this.settings.roleFilter
+    });
     this.currentIndex = -1;
     this.unsoldQueue = [];
     this.soldHistory = [];
@@ -294,7 +329,8 @@ class AuctionRoom {
     const minRequired = getNextBidAmount(
       this.lot.currentBid,
       this.lot.player.basePrice,
-      Boolean(this.lot.highestBidderId)
+      Boolean(this.lot.highestBidderId),
+      this.settings.incrementMode
     );
 
     const bidAmount = customAmount !== null ? roundCr(Number(customAmount)) : minRequired;
@@ -362,7 +398,8 @@ class AuctionRoom {
       const nextBid = getNextBidAmount(
         this.lot.currentBid,
         player.basePrice,
-        Boolean(this.lot.highestBidderId)
+        Boolean(this.lot.highestBidderId),
+        this.settings.incrementMode
       );
 
       // Estimate AI valuation based on rating and purse
@@ -509,9 +546,10 @@ class AuctionRoom {
         nextBidAmount: getNextBidAmount(
           this.lot.currentBid,
           this.lot.player.basePrice,
-          Boolean(this.lot.highestBidderId)
+          Boolean(this.lot.highestBidderId),
+          this.settings.incrementMode
         ),
-        increment: getBidIncrement(this.lot.currentBid)
+        increment: getBidIncrement(this.lot.currentBid, this.settings.incrementMode)
       } : null,
       teams: teamsList,
       soldHistory: this.soldHistory.slice(0, 20),
@@ -531,5 +569,6 @@ module.exports = {
   AuctionRoom,
   FRANCHISE_PRESETS,
   getNextBidAmount,
-  getBidIncrement
+  getBidIncrement,
+  validateSettings
 };

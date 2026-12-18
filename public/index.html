@@ -12,79 +12,249 @@
 <body>
   <div id="toast-container"></div>
 
-  <!-- ==================== VIEW 1: HOME (CREATE / JOIN) ==================== -->
+  <!-- ==================== VIEW 1: LANDING & ROOM SETUP ==================== -->
   <section id="view-home" class="view active">
     <div class="hero-bg"></div>
-    <div class="home-container">
-      <header class="brand-header">
-        <div class="brand-badge">LIVE MULTIPLAYER DRAFT</div>
-        <h1 class="brand-title">CREASE<span>BID</span></h1>
-        <p class="brand-subtitle">Draft cricket superstars with your purse, outbid your friends in real time, and compare your Best XI.</p>
-      </header>
 
-      <div class="home-grid">
-        <!-- Create Room Card -->
-        <div class="card glass-card">
+    <header class="landing-nav">
+      <div class="nav-brand">CREASE<span>BID</span></div>
+      <div class="landing-nav-actions">
+        <a href="#how-it-works" class="btn btn-ghost btn-sm">How It Works</a>
+        <a href="#room-setup" class="btn btn-outline btn-sm" id="nav-join-jump">Join Room</a>
+        <a href="#room-setup" class="btn btn-primary btn-sm" id="nav-create-jump">Create Room</a>
+      </div>
+    </header>
+
+    <div class="home-container">
+      <!-- Hero Section -->
+      <section class="hero-section">
+        <div class="hero-copy">
+          <div class="brand-badge">IPL-STYLE MULTIPLAYER AUCTION</div>
+          <h1 class="hero-title">Draft Your Dream XI.<br /><span>Outbid Your Friends.</span></h1>
+          <p class="hero-subtitle">
+            Host a private cricket auction room in seconds. Manage your franchise purse, battle friends in real-time bidding wars, and compare your Best XI head-to-head.
+          </p>
+          <div class="hero-cta-row">
+            <a href="#room-setup" class="btn btn-primary btn-cta" id="hero-create-btn">Create Auction Room</a>
+            <a href="#room-setup" class="btn btn-outline btn-cta" id="hero-join-btn">Join Auction Room</a>
+          </div>
+          <div class="hero-meta-strip">
+            <span>✓ Up to 10 Franchises</span>
+            <span>✓ Real-Time Purse &amp; Timer</span>
+            <span>✓ AI Rivals Supported</span>
+          </div>
+        </div>
+
+        <!-- Visual Preview of a Live Auction -->
+        <div class="card preview-card">
+          <div class="preview-header">
+            <span class="pill pill-accent">LIVE AUCTION PREVIEW</span>
+            <span class="pill pill-gold">GOING ONCE • 04s</span>
+          </div>
+          <div class="preview-player">
+            <div class="player-avatar preview-avatar">JB</div>
+            <div>
+              <div class="preview-name">Jasprit Bumrah</div>
+              <div class="muted small">IND • BOWL • Right-arm Fast</div>
+            </div>
+            <div class="ovr-badge">
+              <span class="ovr-label">OVR</span>
+              <span class="ovr-num">97</span>
+            </div>
+          </div>
+          <div class="preview-bid-box">
+            <div>
+              <span class="muted small">CURRENT HIGHEST BID</span>
+              <div class="preview-price">₹14.50 Cr</div>
+            </div>
+            <div class="preview-leader">
+              <span class="team-crest" style="width:28px;height:28px;font-size:0.78rem;background:#10b981;">MM</span>
+              <div>
+                <strong style="font-size:0.85rem;">Mumbai Mavericks</strong>
+                <div class="muted" style="font-size:0.72rem;">Leading • Purse ₹85.5 Cr</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- How It Works (3 Steps) -->
+      <section id="how-it-works" class="steps-section">
+        <div class="section-heading">
+          <h2>How It Works</h2>
+          <p class="muted small">From room setup to Best XI showdown in three simple steps.</p>
+        </div>
+        <div class="steps-grid">
+          <div class="card step-card">
+            <div class="step-num">01</div>
+            <h3>Create or Join a Room</h3>
+            <p class="muted small">Configure your purse, squad limits, and player pool—then share your 6-character room code with friends.</p>
+          </div>
+          <div class="card step-card">
+            <div class="step-num">02</div>
+            <h3>Bid Live with Your Purse</h3>
+            <p class="muted small">Compete on marquee stars and hidden gems with dynamic increments, countdown timers, and optional AI rivals.</p>
+          </div>
+          <div class="card step-card">
+            <div class="step-num">03</div>
+            <h3>Compare Your Best XI</h3>
+            <p class="muted small">Automatically rank every franchise by batting, bowling, balance, and Best XI overall score.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Feature Highlights -->
+      <section class="features-strip">
+        <div class="feature-item">
+          <strong>Server-Authoritative</strong>
+          <span class="muted small">Every bid validated in real time—no race conditions.</span>
+        </div>
+        <div class="feature-item">
+          <strong>Smart Squad Guardrails</strong>
+          <span class="muted small">Automatic min-squad purse reserve &amp; overseas caps.</span>
+        </div>
+        <div class="feature-item">
+          <strong>AI GM Rivals</strong>
+          <span class="muted small">Add intelligent AI franchises anytime for a full table.</span>
+        </div>
+        <div class="feature-item">
+          <strong>Head-to-Head Analytics</strong>
+          <span class="muted small">Side-by-side Best XI &amp; power score comparison.</span>
+        </div>
+      </section>
+
+      <!-- Room Creation & Join Section -->
+      <section id="room-setup" class="home-grid">
+        <!-- Create Room Card (3 Logical Sections) -->
+        <div class="card glass-card" id="create-room-card">
           <div class="card-header">
-            <h2>Host an Auction Room</h2>
+            <div>
+              <h2>Host an Auction Room</h2>
+              <p class="muted small">Configure your franchise, auction rules, and player pool.</p>
+            </div>
             <span class="pill pill-accent">Create</span>
           </div>
+
           <form id="create-form" class="form-stack">
-            <div class="form-row">
-              <label>Your Name
-                <input type="text" id="create-owner" placeholder="e.g. Aarav" required maxlength="20" />
-              </label>
-              <label>Franchise Name
-                <input type="text" id="create-team" placeholder="e.g. Mumbai Mavericks" required maxlength="28" />
-              </label>
+            <!-- Section 1: Franchise Configuration -->
+            <div class="config-section">
+              <div class="config-section-title">1. Franchise Configuration</div>
+              <div class="form-row">
+                <label>Owner Name
+                  <input type="text" id="create-owner" placeholder="e.g. Aarav" required maxlength="20" />
+                </label>
+                <label>Franchise Name
+                  <input type="text" id="create-team" placeholder="e.g. Mumbai Mavericks" required maxlength="28" />
+                </label>
+              </div>
+              <div class="form-row" style="margin-top:10px;">
+                <label>Team Color
+                  <div class="color-picker-row" id="create-colors"></div>
+                </label>
+                <label>Franchise Crest (Optional)
+                  <div class="logo-picker-row" id="create-logos"></div>
+                </label>
+              </div>
             </div>
 
-            <div class="form-row">
-              <label>Team Color
-                <div class="color-picker-row" id="create-colors"></div>
-              </label>
+            <!-- Section 2: Auction Configuration -->
+            <div class="config-section">
+              <div class="config-section-title">2. Auction Configuration</div>
+              <div class="settings-grid settings-grid-3">
+                <label>Starting Purse
+                  <select id="setting-purse">
+                    <option value="80">₹80 Cr</option>
+                    <option value="100" selected>₹100 Cr</option>
+                    <option value="120">₹120 Cr</option>
+                  </select>
+                </label>
+                <label>Max Squad
+                  <select id="setting-squad">
+                    <option value="11">11 Players</option>
+                    <option value="15" selected>15 Players</option>
+                    <option value="18">18 Players</option>
+                  </select>
+                </label>
+                <label>Min Squad
+                  <select id="setting-min-squad">
+                    <option value="8">8 Players</option>
+                    <option value="11" selected>11 Players</option>
+                    <option value="12">12 Players</option>
+                  </select>
+                </label>
+                <label>Bid Timer
+                  <select id="setting-timer">
+                    <option value="10">10 sec</option>
+                    <option value="15" selected>15 sec</option>
+                    <option value="20">20 sec</option>
+                  </select>
+                </label>
+                <label>Bid Increments
+                  <select id="setting-increment">
+                    <option value="STANDARD" selected>Standard IPL</option>
+                    <option value="FAST">Fast (2x)</option>
+                    <option value="HIGH">High-Roller (2.5x)</option>
+                  </select>
+                </label>
+                <label>Format
+                  <select id="setting-format">
+                    <option value="STANDARD" selected>Standard</option>
+                    <option value="MEGA">Mega Auction</option>
+                  </select>
+                </label>
+              </div>
             </div>
 
-            <div class="settings-grid">
-              <label>Purse (₹ Cr)
-                <select id="setting-purse">
-                  <option value="80">₹80 Cr</option>
-                  <option value="100" selected>₹100 Cr</option>
-                  <option value="120">₹120 Cr</option>
-                </select>
-              </label>
-              <label>Max Squad
-                <select id="setting-squad">
-                  <option value="11">11 Players</option>
-                  <option value="15" selected>15 Players</option>
-                  <option value="18">18 Players</option>
-                </select>
-              </label>
-              <label>Player Pool
-                <select id="setting-pool">
-                  <option value="24">Quick (24)</option>
-                  <option value="40" selected>Standard (40)</option>
-                  <option value="60">Full (60)</option>
-                </select>
-              </label>
-              <label>Bid Timer
-                <select id="setting-timer">
-                  <option value="10">10 sec</option>
-                  <option value="15" selected>15 sec</option>
-                  <option value="20">20 sec</option>
-                </select>
-              </label>
+            <!-- Section 3: Player Pool Configuration -->
+            <div class="config-section">
+              <div class="config-section-title">3. Player Pool Configuration</div>
+              <div class="settings-grid settings-grid-2">
+                <label>Pool Size
+                  <select id="setting-pool">
+                    <option value="24">Quick (24 Players)</option>
+                    <option value="40" selected>Standard (40 Players)</option>
+                    <option value="60">Full (60 Players)</option>
+                  </select>
+                </label>
+                <label>Player Categories
+                  <select id="setting-category">
+                    <option value="ALL" selected>All Tiers (Mixed)</option>
+                    <option value="ELITE">Marquee &amp; Tier 1</option>
+                    <option value="DOMESTIC_ONLY">Domestic Only</option>
+                  </select>
+                </label>
+                <label>Role Focus
+                  <select id="setting-role">
+                    <option value="ALL" selected>All Roles Balanced</option>
+                    <option value="BAT_AR">Batters, WK &amp; AR</option>
+                    <option value="BOWL_AR">Bowlers &amp; AR</option>
+                  </select>
+                </label>
+                <label>Overseas Cap
+                  <select id="setting-overseas">
+                    <option value="4" selected>Max 4 Overseas</option>
+                    <option value="5">Max 5 Overseas</option>
+                    <option value="8">Max 8 Overseas</option>
+                  </select>
+                </label>
+              </div>
             </div>
+
+            <!-- Live Configuration Summary -->
+            <div class="config-summary-box" id="create-config-summary"></div>
 
             <button type="submit" class="btn btn-primary btn-lg">Create Auction Room</button>
           </form>
         </div>
 
         <!-- Join Room Card -->
-        <div class="card glass-card">
+        <div class="card glass-card" id="join-room-card">
           <div class="card-header">
-            <h2>Join Friends' Room</h2>
-            <span class="pill pill-green">Join</span>
+            <div>
+              <h2>Join Friends' Room</h2>
+              <p class="muted small">Enter the 6-character room code shared by the host.</p>
+            </div>
+            <span class="pill pill-accent">Join</span>
           </div>
           <form id="join-form" class="form-stack">
             <label>Room Code
@@ -98,13 +268,18 @@
                 <input type="text" id="join-team" placeholder="e.g. Bengaluru Blasters" required maxlength="28" />
               </label>
             </div>
-            <label>Team Color
-              <div class="color-picker-row" id="join-colors"></div>
-            </label>
-            <button type="submit" class="btn btn-success btn-lg">Join Auction Room</button>
+            <div class="form-row">
+              <label>Team Color
+                <div class="color-picker-row" id="join-colors"></div>
+              </label>
+              <label>Franchise Crest (Optional)
+                <div class="logo-picker-row" id="join-logos"></div>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary btn-lg">Join Auction Room</button>
           </form>
         </div>
-      </div>
+      </section>
     </div>
   </section>
 
@@ -115,7 +290,7 @@
         <div>
           <span class="pill pill-accent">AUCTION LOBBY</span>
           <h2>Waiting for Franchises to Join</h2>
-          <p class="muted" id="lobby-settings-summary"></p>
+          <p class="muted small" id="lobby-settings-summary"></p>
         </div>
         <div class="room-code-box">
           <span class="muted small">ROOM CODE</span>
@@ -133,7 +308,7 @@
               <button id="btn-start-auction" class="btn btn-primary btn-sm">Start Auction</button>
             </div>
           </div>
-          <div id="lobby-teams-list" class="teams-lobby-list"></div>
+          <div id="lobby-teams-list" class="teams-lobby-grid"></div>
           <p class="muted small" id="guest-waiting-msg" style="display:none; margin-top:12px;">
             Waiting for the host to start the auction...
           </p>
@@ -184,7 +359,6 @@
 
     <!-- TAB 1: LIVE AUCTION -->
     <main id="tab-live" class="tab-panel active arena-layout">
-      <!-- Left: Franchises Purse Tracker -->
       <aside class="panel card glass-card">
         <div class="panel-header">
           <h3>Franchises</h3>
@@ -193,7 +367,6 @@
         <div id="arena-teams-list" class="franchise-list"></div>
       </aside>
 
-      <!-- Center: Player Spotlight & Bidding -->
       <section class="center-stage">
         <div id="lot-empty-state" class="card glass-card empty-lot" style="display:none;">
           <h2>Auction Completed!</h2>
@@ -202,13 +375,12 @@
         </div>
 
         <div id="lot-active-stage" class="lot-stage">
-          <!-- Player Card -->
           <div class="card glass-card player-spotlight">
             <div class="spotlight-top">
               <div class="spotlight-badges">
                 <span class="pill" id="lot-tier">Marquee</span>
                 <span class="pill role-pill" id="lot-role">BAT</span>
-                <span class="pill pill-overseas" id="lot-overseas" style="display:none;">OVERSEAS</span>
+                <span class="pill pill-gold" id="lot-overseas" style="display:none;">OVERSEAS</span>
               </div>
               <div class="ovr-badge">
                 <span class="ovr-label">OVR</span>
@@ -231,7 +403,6 @@
             <div class="stats-grid" id="lot-stats"></div>
           </div>
 
-          <!-- Timer & Current Bid -->
           <div class="card glass-card bidding-console">
             <div class="bid-status-row">
               <div class="current-bid-box">
@@ -264,7 +435,6 @@
         </div>
       </section>
 
-      <!-- Right: Bid Feed & Live Chat -->
       <aside class="panel right-panel">
         <div class="card glass-card feed-card">
           <div class="panel-header">
