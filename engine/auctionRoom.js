@@ -283,8 +283,13 @@ class AuctionRoom {
     }, 1000);
   }
 
-  placeBid(teamId, customAmount = null) {
+  placeBid(teamId, customAmount = null, expectedPlayerId = null) {
     if (this.status !== 'LIVE' || !this.lot) return { ok: false, reason: 'Auction not live' };
+    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return { ok: false, reason: 'Lot already closed' };
+    if (expectedPlayerId && this.lot.player.id !== expectedPlayerId) {
+      return { ok: false, reason: 'Lot has already moved to the next player' };
+    }
+
     const team = this.teams.get(teamId);
     const minRequired = getNextBidAmount(
       this.lot.currentBid,
@@ -293,8 +298,8 @@ class AuctionRoom {
     );
 
     const bidAmount = customAmount !== null ? roundCr(Number(customAmount)) : minRequired;
-    if (Number.isNaN(bidAmount) || bidAmount < minRequired) {
-      return { ok: false, reason: `Minimum bid is ₹${minRequired} Cr` };
+    if (!Number.isFinite(bidAmount) || bidAmount <= 0 || bidAmount < minRequired) {
+      return { ok: false, reason: `Bid too low — minimum bid is ₹${minRequired} Cr` };
     }
 
     const check = this.canTeamBid(team, this.lot.player, bidAmount);
@@ -383,7 +388,7 @@ class AuctionRoom {
 
   closeCurrentLot() {
     this.clearTimers();
-    if (!this.lot) return;
+    if (!this.lot || ['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
 
     const player = this.lot.player;
     if (this.lot.highestBidderId) {

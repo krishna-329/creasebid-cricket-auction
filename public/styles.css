@@ -351,7 +351,17 @@ input:focus, select:focus { border-color: var(--primary); }
   line-height: 1.05;
   color: #6ee7b7;
 }
-.highest-bidder { font-size: 0.95rem; font-weight: 600; margin-top: 4px; }
+.highest-bidder { font-size: 0.95rem; font-weight: 600; margin-top: 8px; }
+.leader-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  min-width: 260px;
+}
 .timer-box { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .timer-ring {
   width: 68px;

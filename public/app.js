@@ -210,14 +210,18 @@ document.getElementById('btn-pause').addEventListener('click', () => sendAction(
 document.getElementById('btn-hammer').addEventListener('click', () => sendAction('FORCE_HAMMER'));
 document.getElementById('btn-end').addEventListener('click', () => sendAction('END_AUCTION'));
 
-document.getElementById('btn-bid-next').addEventListener('click', () => sendAction('PLACE_BID'));
+document.getElementById('btn-bid-next').addEventListener('click', () => {
+  const lot = state.room?.lot;
+  if (!lot) return;
+  sendAction('PLACE_BID', { amount: lot.nextBidAmount, playerId: lot.player.id });
+});
 document.getElementById('btn-bid-x2').addEventListener('click', () => {
   const lot = state.room?.lot;
   if (!lot) return;
   const amt = lot.highestBidderId
     ? lot.currentBid + lot.increment * 2
     : lot.player.basePrice + lot.increment;
-  sendAction('PLACE_BID', { amount: Math.round(amt * 100) / 100 });
+  sendAction('PLACE_BID', { amount: Math.round(amt * 100) / 100, playerId: lot.player.id });
 });
 document.getElementById('btn-bid-x5').addEventListener('click', () => {
   const lot = state.room?.lot;
@@ -225,7 +229,7 @@ document.getElementById('btn-bid-x5').addEventListener('click', () => {
   const amt = lot.highestBidderId
     ? lot.currentBid + lot.increment * 5
     : lot.player.basePrice + lot.increment * 4;
-  sendAction('PLACE_BID', { amount: Math.round(amt * 100) / 100 });
+  sendAction('PLACE_BID', { amount: Math.round(amt * 100) / 100, playerId: lot.player.id });
 });
 document.getElementById('btn-pass').addEventListener('click', () => sendAction('PASS_LOT'));
 
@@ -324,6 +328,7 @@ function renderLiveTab(room) {
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="team-crest" style="width:26px;height:26px;font-size:0.75rem;border-radius:7px;background:${t.color}">${t.short}</span>
             <strong style="font-size:0.9rem;">${escapeHtml(t.teamName)}</strong>
+            ${!t.isAI && !t.connected ? '<span class="pill" style="background:rgba(239,68,68,0.2);color:#fca5a5;font-size:0.62rem;padding:2px 6px;">Offline</span>' : ''}
           </div>
           <span class="franchise-purse">${formatCr(t.purseRemaining)}</span>
         </div>
@@ -371,10 +376,29 @@ function renderLiveTab(room) {
 
     document.getElementById('lot-current-bid').textContent = formatCr(lot.currentBid);
     const leader = room.teams.find(t => t.id === lot.highestBidderId);
-    document.getElementById('bid-label').textContent = lot.highestBidderId ? 'CURRENT HIGHEST BID' : 'OPENING BASE PRICE';
-    document.getElementById('lot-highest-bidder').innerHTML = leader
-      ? `<span style="color:${leader.color}">●</span> ${escapeHtml(leader.teamName)} (${escapeHtml(leader.ownerName)})`
-      : '<span class="muted">No bids placed yet</span>';
+    const isSold = lot.phase === 'SOLD';
+    document.getElementById('bid-label').textContent = isSold
+      ? 'FINAL HAMMER PRICE'
+      : (lot.highestBidderId ? 'CURRENT HIGHEST BID' : 'OPENING BASE PRICE');
+
+    const leaderEl = document.getElementById('lot-highest-bidder');
+    if (leader) {
+      const isYou = leader.id === state.teamId;
+      leaderEl.innerHTML = `
+        <div class="leader-banner" style="border-color:${leader.color}; background:rgba(16,185,129,0.12);">
+          <span class="team-crest" style="width:28px;height:28px;font-size:0.78rem;border-radius:7px;background:${leader.color}">${leader.short}</span>
+          <div>
+            <strong>${escapeHtml(leader.teamName)}</strong>
+            <span class="muted small"> (${escapeHtml(leader.ownerName)})</span>
+          </div>
+          <span class="pill ${isSold ? 'pill-green' : 'pill-accent'}" style="margin-left:auto;">
+            ${isSold ? 'SOLD' : (isYou ? 'YOUR BID' : 'LEADING')}
+          </span>
+        </div>
+      `;
+    } else {
+      leaderEl.innerHTML = '<div class="leader-banner muted">No bids placed yet</div>';
+    }
 
     document.getElementById('lot-timer').textContent = lot.timeLeft;
     const ring = document.getElementById('timer-ring');

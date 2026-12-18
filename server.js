@@ -158,7 +158,7 @@ wss.on('connection', (ws) => {
       case 'PLACE_BID': {
         const room = rooms.get(meta.roomCode);
         if (!room) return;
-        const res = room.placeBid(meta.teamId, msg.amount ?? null);
+        const res = room.placeBid(meta.teamId, msg.amount ?? null, msg.playerId ?? null);
         if (!res.ok) {
           send(ws, 'ERROR', { message: res.reason });
         }
