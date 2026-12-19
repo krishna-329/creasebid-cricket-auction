@@ -30,9 +30,9 @@
       <section class="hero-section">
         <div class="hero-copy">
           <div class="brand-badge">IPL-STYLE MULTIPLAYER AUCTION</div>
-          <h1 class="hero-title">Draft Your Dream XI.<br /><span>Outbid Your Friends.</span></h1>
+          <h1 class="hero-title">BUILD YOUR FRANCHISE.<br /><span>OWN THE AUCTION.</span></h1>
           <p class="hero-subtitle">
-            Host a private cricket auction room in seconds. Manage your franchise purse, battle friends in real-time bidding wars, and compare your Best XI head-to-head.
+            Sign cricket superstars, outsmart rival franchises and build your championship squad. Real-time purse management, AI rivals and Best XI analytics.
           </p>
           <div class="hero-cta-row">
             <a href="#room-setup" class="btn btn-primary btn-cta" id="hero-create-btn">Create Auction Room</a>
@@ -346,6 +346,7 @@
 
       <nav class="nav-tabs">
         <button class="nav-tab active" data-tab="live">Live Auction</button>
+        <button class="nav-tab" data-tab="scouting">Scouting</button>
         <button class="nav-tab" data-tab="squad">My Squad</button>
         <button class="nav-tab" data-tab="compare">Compare Teams</button>
       </nav>
@@ -415,6 +416,7 @@
             </div>
 
             <div class="stats-grid" id="lot-stats"></div>
+            <div class="fit-banner" id="lot-fit-box" style="display:none;"></div>
             <div class="muted" style="font-size:0.72rem;margin-top:8px;text-align:right;">Stats: Curated T20 Career Snapshot</div>
           </div>
 
@@ -483,9 +485,52 @@
       </aside>
     </main>
 
+    <!-- TAB 1.5: PLAYER SCOUTING & SHORTLIST -->
+    <main id="tab-scouting" class="tab-panel compare-layout">
+      <div class="card glass-card">
+        <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
+          <div>
+            <h2>Player Scouting &amp; Watchlist</h2>
+            <p class="muted small">Star (★) players to shortlist them for your live auction radar.</p>
+          </div>
+          <div class="history-filters">
+            <input type="text" id="scout-search" placeholder="Search player..." />
+            <select id="scout-role-filter">
+              <option value="ALL">All Roles</option>
+              <option value="BAT">BAT</option>
+              <option value="AR">AR</option>
+              <option value="WK">WK</option>
+              <option value="BOWL">BOWL</option>
+            </select>
+            <select id="scout-status-filter">
+              <option value="ALL">All Status</option>
+              <option value="UPCOMING">Upcoming</option>
+              <option value="SHORTLIST">Shortlisted ★</option>
+              <option value="SOLD">Sold</option>
+              <option value="UNSOLD">Unsold</option>
+            </select>
+          </div>
+        </div>
+        <div id="scouting-catalog-grid" class="rankings-grid"></div>
+      </div>
+
+      <div class="card glass-card">
+        <div class="compare-selector-bar">
+          <h2>Player Intelligence Comparison</h2>
+          <div class="compare-selects">
+            <select id="scout-compare-a"></select>
+            <span class="vs-badge">VS</span>
+            <select id="scout-compare-b"></select>
+          </div>
+        </div>
+        <div id="scout-compare-body" class="xi-compare-grid"></div>
+      </div>
+    </main>
+
     <!-- TAB 2: FRANCHISE DASHBOARD / MY SQUAD -->
     <main id="tab-squad" class="tab-panel squad-layout">
       <div class="card glass-card squad-summary-bar" id="my-squad-summary"></div>
+      <div id="squad-recommendations" class="card glass-card" style="margin-bottom:18px;display:none;"></div>
       <div class="card glass-card" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <label style="flex-direction:row;align-items:center;gap:8px;">

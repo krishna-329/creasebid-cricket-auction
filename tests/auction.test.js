@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
-const { AuctionRoom, validateSettings } = require('../engine/auctionRoom');
+const { AuctionRoom, validateSettings, computePlayerFit } = require('../engine/auctionRoom');
 const { RoomStore } = require('../engine/roomStore');
 const { PLAYERS, getEligiblePlayers, buildAuctionPool } = require('../data/players');
 
@@ -704,4 +704,35 @@ test('RoomStore PostgreSQL adapter executes atomic BEGIN/COMMIT and handles ROLL
   const okFail = await store.saveRoom(room);
   assert.equal(okFail, false);
   assert.equal(queries[queries.length - 1].sql, 'ROLLBACK');
+});
+
+test('Stage 6: Franchise Fit Score, Smart Recommendations, AI Purchase Explanation, & Pool Catalog', () => {
+  const room = new AuctionRoom('STG601', 'Host', 'Team A', { purse: 100, maxOverseas: 1, minSquad: 11, poolSize: 24 });
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  const ai = room.addAITeam();
+  room.startAuction();
+
+  const wk = PLAYERS.find(p => p.role === 'WK' && !p.isOverseas);
+  const os = PLAYERS.find(p => p.isOverseas);
+  const fitWK = computePlayerFit(t1, wk, room.settings);
+  assert.ok(fitWK.score >= 80 && fitWK.reason.includes('wicketkeeper'));
+
+  // Fill overseas cap (min 2 enforced by validateSettings) and verify another overseas player gets fit 0
+  t1.squad.push({ ...os, soldPrice: 2 }, { ...os, id: 'os2', soldPrice: 2 });
+  const fitOSBlocked = computePlayerFit(t1, os, room.settings);
+  assert.equal(fitOSBlocked.score, 0);
+
+  // Verify recommendations clear WK warning once WK is added
+  t1.squad.push({ ...wk, soldPrice: 2 });
+  const pub = room.getPublicState();
+  const teamPub = pub.teams.find(t => t.id === 't1');
+  assert.ok(!teamPub.analysis.recommendations.some(r => r.includes('needs a wicketkeeper')));
+  assert.ok(Array.isArray(pub.poolCatalog) && pub.poolCatalog.length === 24);
+  assert.equal(pub.poolCatalog[0].status, 'LIVE');
+
+  // Verify AI win produces deterministic aiReason
+  room.placeBid(ai.id, room.lot.player.basePrice, room.lot.player.id);
+  room.closeCurrentLot();
+  assert.ok(room.soldHistory[0].aiReason && room.soldHistory[0].aiReason.includes('signed'));
+  room.clearTimers();
 });

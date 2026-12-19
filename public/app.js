@@ -547,6 +547,31 @@ document.getElementById('arena-chat-form').addEventListener('submit', (e) => {
   }
 });
 
+['scout-search', 'scout-role-filter', 'scout-status-filter', 'scout-compare-a', 'scout-compare-b']
+  .forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(id === 'scout-search' ? 'input' : 'change', () => state.room && renderScoutingTab(state.room));
+  });
+
+function getShortlist() {
+  try {
+    const raw = localStorage.getItem(`creasebid_shortlist_${state.roomCode || 'default'}`);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+window.toggleShortlist = (playerId) => {
+  const set = getShortlist();
+  if (set.has(playerId)) set.delete(playerId);
+  else set.add(playerId);
+  try {
+    localStorage.setItem(`creasebid_shortlist_${state.roomCode || 'default'}`, JSON.stringify([...set]));
+  } catch {}
+  if (state.room) renderRoom();
+};
+
 document.getElementById('compare-team-a').addEventListener('change', () => renderCompareTab());
 document.getElementById('compare-team-b').addEventListener('change', () => renderCompareTab());
 document.getElementById('squad-franchise-select')?.addEventListener('change', () => state.room && renderSquadTab(state.room));
@@ -577,6 +602,7 @@ function renderRoom() {
     showView('view-arena');
     renderArenaHeader(room);
     if (state.activeTab === 'live') renderLiveTab(room);
+    if (state.activeTab === 'scouting') renderScoutingTab(room);
     if (state.activeTab === 'squad') renderSquadTab(room);
     if (state.activeTab === 'compare') renderCompareTab();
   }
@@ -740,6 +766,23 @@ function renderLiveTab(room) {
       </div>
     `).join('');
 
+    const fitBox = document.getElementById('lot-fit-box');
+    if (fitBox && myTeam?.lotFit) {
+      const isShortlisted = getShortlist().has(p.id);
+      fitBox.style.display = 'flex';
+      fitBox.innerHTML = `
+        <div>
+          <strong style="color:#6ee7b7;">${escapeHtml(myTeam.teamName)} — Player Fit: ${myTeam.lotFit.score}/100</strong>
+          <div class="muted small">${escapeHtml(myTeam.lotFit.reason)}</div>
+        </div>
+        <button type="button" class="shortlist-btn ${isShortlisted ? 'active' : ''}" onclick="toggleShortlist('${p.id}')">
+          ${isShortlisted ? '★ Shortlisted' : '☆ Shortlist'}
+        </button>
+      `;
+    } else if (fitBox) {
+      fitBox.style.display = 'none';
+    }
+
     const bidAmountEl = document.getElementById('lot-current-bid');
     const nextBidText = formatCr(lot.currentBid);
     if (bidAmountEl.textContent !== nextBidText) {
@@ -858,6 +901,78 @@ function renderLiveTab(room) {
   renderChat('arena-chat-messages', room.chatMessages);
 }
 
+function renderScoutingTab(room) {
+  const catalog = room.poolCatalog || [];
+  const shortlist = getShortlist();
+  const q = (document.getElementById('scout-search')?.value || '').trim().toLowerCase();
+  const roleF = document.getElementById('scout-role-filter')?.value || 'ALL';
+  const statusF = document.getElementById('scout-status-filter')?.value || 'ALL';
+
+  const filtered = catalog.filter(p => {
+    if (q && !p.name.toLowerCase().includes(q) && !p.country.toLowerCase().includes(q)) return false;
+    if (roleF !== 'ALL' && p.role !== roleF) return false;
+    if (statusF === 'SHORTLIST' && !shortlist.has(p.id)) return false;
+    if (statusF !== 'ALL' && statusF !== 'SHORTLIST' && p.status !== statusF) return false;
+    return true;
+  });
+
+  const grid = document.getElementById('scouting-catalog-grid');
+  if (grid) {
+    grid.innerHTML = filtered.length ? filtered.map(p => {
+      const starred = shortlist.has(p.id);
+      return `
+        <div class="ranking-card">
+          <div class="ranking-top">
+            <span class="pill ${roleClass(p.role)}">${p.role}</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span class="pill ${p.status === 'SOLD' ? 'pill-gold' : (p.status === 'LIVE' ? 'pill-accent' : '')}">${p.status}</span>
+              <button type="button" class="shortlist-btn ${starred ? 'active' : ''}" onclick="toggleShortlist('${p.id}')">${starred ? '★' : '☆'}</button>
+            </div>
+          </div>
+          <strong>${countryFlag(p.country)} ${escapeHtml(p.name)}</strong>
+          <div class="muted small">${p.country} • OVR ${p.rating} • Base ${formatCr(p.basePrice)}</div>
+          <div class="muted" style="font-size:0.74rem;margin-top:4px;">
+            Runs ${p.stats.runs} (SR ${p.stats.strikeRate || '-'}) • Wkts ${p.stats.wickets} (Eco ${p.stats.economy || '-'})
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="muted small">No players match your scouting filters.</div>';
+  }
+
+  // 2-Player Comparison
+  const selA = document.getElementById('scout-compare-a');
+  const selB = document.getElementById('scout-compare-b');
+  if (selA && selB && catalog.length >= 2) {
+    const key = catalog.map(p => p.id).join('|');
+    if (selA.dataset.key !== key) {
+      selA.dataset.key = key;
+      const opts = catalog.map(p => `<option value="${p.id}">${escapeHtml(p.name)} (${p.role})</option>`).join('');
+      selA.innerHTML = opts;
+      selB.innerHTML = opts;
+      selA.value = catalog[0].id;
+      selB.value = catalog[1].id;
+    }
+    const pA = catalog.find(p => p.id === selA.value);
+    const pB = catalog.find(p => p.id === selB.value);
+    const cmpBody = document.getElementById('scout-compare-body');
+    if (cmpBody && pA && pB) {
+      const card = (p) => `
+        <div class="ranking-card">
+          <div class="ranking-top">
+            <strong>${countryFlag(p.country)} ${escapeHtml(p.name)}</strong>
+            <span class="score-pill">OVR ${p.rating}</span>
+          </div>
+          <div class="muted small">${p.role} • ${p.battingStyle} • ${p.bowlingStyle} • Base ${formatCr(p.basePrice)}</div>
+          <div class="muted small" style="margin-top:6px;">
+            Matches: ${p.stats.matches} • Runs: ${p.stats.runs} • Avg: ${p.stats.average || '-'} • SR: ${p.stats.strikeRate || '-'} • Wkts: ${p.stats.wickets} • Econ: ${p.stats.economy || '-'}
+          </div>
+        </div>
+      `;
+      cmpBody.innerHTML = `${card(pA)}${card(pB)}`;
+    }
+  }
+}
+
 function renderPitchFormation(team) {
   const xi = team.squad.filter(p => team.analysis.bestXIIds.includes(p.id));
   if (!xi.length) return '<div class="muted small">No players in Best XI yet.</div>';
@@ -919,6 +1034,25 @@ function renderSquadTab(room) {
       <button type="button" class="btn btn-outline btn-sm" onclick="downloadTeamPoster('${myTeam.id}')">Download Poster</button>
     </div>
   `;
+
+  const recBox = document.getElementById('squad-recommendations');
+  if (recBox) {
+    const recs = a.recommendations || [];
+    if (recs.length) {
+      recBox.style.display = 'block';
+      recBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong>Smart Team Analyzer Recommendations</strong>
+          <span class="pill pill-accent">Health Score: ${a.overallScore}/100</span>
+        </div>
+        <div class="rec-list">
+          ${recs.map(r => `<span class="pill">${escapeHtml(r)}</span>`).join('')}
+        </div>
+      `;
+    } else {
+      recBox.style.display = 'none';
+    }
+  }
 
   const roleFilter = document.getElementById('squad-role-filter')?.value || 'ALL';
   const squadView = state.squadView || 'roles';
@@ -1144,6 +1278,8 @@ function renderCompareTab() {
       ['Top Buy', an.highestPurchase ? `${an.highestPurchase.name}` : '—', an.highestPurchase ? `${formatCr(an.highestPurchase.soldPrice)} (${an.highestPurchase.teamName})` : 'No sales yet'],
       ['Biggest Bargain', an.biggestBargain ? `${an.biggestBargain.name}` : '—', an.biggestBargain ? `OVR ${an.biggestBargain.rating} @ ${formatCr(an.biggestBargain.soldPrice)}` : 'No sales yet'],
       ['Bidding War', an.highestBiddingWar ? `${an.highestBiddingWar.name}` : '—', an.highestBiddingWar ? `${an.highestBiddingWar.bidCount} bids • ${formatCr(an.highestBiddingWar.soldPrice)}` : 'No sales yet'],
+      ['Most Balanced', an.mostBalancedTeam ? an.mostBalancedTeam.teamName : '—', an.mostBalancedTeam ? `Balance ${an.mostBalancedTeam.balanceScore}/100` : '—'],
+      ['Highest Spend', an.highestSpendingTeam ? an.highestSpendingTeam.teamName : '—', an.highestSpendingTeam ? formatCr(an.highestSpendingTeam.purseSpent) : '—'],
       ['Most Purse Left', an.mostPurseRemainingTeam ? an.mostPurseRemainingTeam.teamName : '—', an.mostPurseRemainingTeam ? formatCr(an.mostPurseRemainingTeam.purseRemaining) : '—']
     ].map(([lbl, val, sub]) => `
       <div class="analytic-box">

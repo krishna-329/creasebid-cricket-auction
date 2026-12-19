@@ -224,15 +224,47 @@ function computeTeamAnalysis(team, settings) {
   }
 
   const weaknesses = [];
+  const recommendations = [];
   if (squad.length > 0) {
-    if (!hasWK) weaknesses.push('No Wicketkeeper');
-    if (roleCounts.BAT < 3) weaknesses.push('Thin Batting (<3)');
-    if (roleCounts.BOWL < 3) weaknesses.push('Thin Bowling (<3)');
-    if (paceBowlers.length === 0) weaknesses.push('No Pace Bowler');
-    if (spinBowlers.length === 0) weaknesses.push('No Spin Bowler');
-    if (roleCounts.AR < 2) weaknesses.push('Low All-Round Depth');
-    if (squad.length < settings.minSquad) weaknesses.push(`Needs ${settings.minSquad - squad.length} more for Min Squad`);
-    if (squad.length >= 11 && bench.length === 0) weaknesses.push('No Bench Depth');
+    if (!hasWK) {
+      weaknesses.push('No Wicketkeeper');
+      recommendations.push('Your franchise needs a wicketkeeper.');
+    }
+    if (roleCounts.BAT < 3) {
+      weaknesses.push('Thin Batting (<3)');
+      recommendations.push('Your batting lineup needs more depth (target 3+ batters).');
+    }
+    if (roleCounts.BOWL < 3) {
+      weaknesses.push('Thin Bowling (<3)');
+      recommendations.push('Your bowling attack needs more options (target 3+ bowlers).');
+    }
+    if (paceBowlers.length === 0) {
+      weaknesses.push('No Pace Bowler');
+      recommendations.push('Your franchise needs a specialist pace bowler.');
+    }
+    if (spinBowlers.length === 0) {
+      weaknesses.push('No Spin Bowler');
+      recommendations.push('Your franchise needs a specialist spinner.');
+    }
+    if (roleCounts.AR < 2) {
+      weaknesses.push('Low All-Round Depth');
+      recommendations.push('Add all-rounders to strengthen middle-order balance.');
+    }
+    if (squad.length < settings.minSquad) {
+      const need = settings.minSquad - squad.length;
+      weaknesses.push(`Needs ${need} more for Min Squad`);
+      recommendations.push(`Draft ${need} more player(s) to meet minimum squad size.`);
+    }
+    if (overseasCount >= settings.maxOverseas) {
+      recommendations.push('Overseas cap reached — target domestic players only.');
+    } else if (overseasCount === settings.maxOverseas - 1) {
+      recommendations.push('Only 1 overseas slot remaining — use it strategically.');
+    }
+    if (squad.length >= 11 && bench.length === 0) {
+      weaknesses.push('No Bench Depth');
+    }
+  } else {
+    recommendations.push('Start drafting marquee stars and a core wicketkeeper.');
   }
 
   return {
@@ -258,6 +290,7 @@ function computeTeamAnalysis(team, settings) {
     topBuy,
     strongestDept,
     weaknesses,
+    recommendations,
     bestXIIds: bestXI.map(p => p.id),
     benchIds: bench.map(p => p.id),
     // Explicitly separated scorecards: Best XI vs Full Squad
@@ -284,6 +317,61 @@ function computeTeamAnalysis(team, settings) {
       purseSpent
     }
   };
+}
+
+function computePlayerFit(team, player, settings) {
+  if (!team || !player) return { score: 0, reason: 'Unavailable' };
+  const squad = team.squad || [];
+  if (squad.length >= settings.maxSquad) {
+    return { score: 0, reason: 'Squad is already full.' };
+  }
+  const overseasCount = squad.filter(p => p.isOverseas).length;
+  if (player.isOverseas && overseasCount >= settings.maxOverseas) {
+    return { score: 0, reason: `Overseas limit (${settings.maxOverseas}) reached.` };
+  }
+
+  const sameRoleCount = squad.filter(p => p.role === player.role).length;
+  const hasWK = squad.some(p => p.role === 'WK');
+  const hasPace = squad.some(isPaceBowler);
+  const hasSpin = squad.some(isSpinBowler);
+
+  let score = Math.round(player.rating * 0.68);
+  const reasons = [];
+
+  if (player.role === 'WK' && !hasWK) {
+    score += 24;
+    reasons.push('fills your missing wicketkeeper slot');
+  } else if (player.role === 'BOWL' && isSpinBowler(player) && !hasSpin) {
+    score += 22;
+    reasons.push('adds a specialist spinner your attack lacks');
+  } else if (player.role === 'BOWL' && isPaceBowler(player) && !hasPace) {
+    score += 22;
+    reasons.push('adds a specialist pace option your attack lacks');
+  } else if (player.role === 'AR' && sameRoleCount < 2) {
+    score += 18;
+    reasons.push('boosts all-rounder balance');
+  } else if (sameRoleCount < 3) {
+    score += 12;
+    reasons.push(`strengthens ${player.role} depth`);
+  } else {
+    score -= 8;
+    reasons.push(`you already carry ${sameRoleCount} ${player.role} players`);
+  }
+
+  if (!player.isOverseas && overseasCount >= settings.maxOverseas - 1) {
+    score += 8;
+    reasons.push('preserves scarce overseas slots');
+  }
+
+  const clamped = Math.max(15, Math.min(99, score));
+  const summary = reasons.length ? `Strong tactical fit: ${reasons.join(' & ')}.` : 'Solid squad addition.';
+  return { score: clamped, reason: summary };
+}
+
+function explainAIPurchase(winner, player, settings) {
+  const persLabel = winner.aiPersonality?.label || 'AI GM';
+  const fit = computePlayerFit(winner, player, settings);
+  return `${persLabel} signed ${player.name} — ${fit.reason}`;
 }
 
 class AuctionRoom {
@@ -710,6 +798,7 @@ class AuctionRoom {
       winner.squad.push(boughtPlayer);
 
       this.lot.phase = 'SOLD';
+      const aiReason = winner.isAI ? explainAIPurchase(winner, player, this.settings) : null;
       this.soldHistory.unshift({
         lotNumber: this.currentIndex + 1,
         player: boughtPlayer,
@@ -718,9 +807,15 @@ class AuctionRoom {
         short: winner.short,
         color: winner.color,
         soldPrice,
-        bidCount: this.lot.bidHistory.length
+        bidCount: this.lot.bidHistory.length,
+        bidLog: [...this.lot.bidHistory],
+        aiReason
       });
-      this.pushSystemChat(`HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr.`);
+      this.pushSystemChat(
+        aiReason
+          ? `HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr. (${aiReason})`
+          : `HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr.`
+      );
     } else {
       this.lot.phase = 'UNSOLD';
       this.unsoldQueue.push(player);
@@ -887,11 +982,22 @@ class AuctionRoom {
     }
 
     const teamsArr = [...this.teams.values()];
+    const analyzedTeams = teamsArr.map(t => ({ team: t, analysis: computeTeamAnalysis(t, this.settings) }));
+
     const mostPurchasesTeam = teamsArr.length
       ? [...teamsArr].sort((a, b) => b.squad.length - a.squad.length)[0]
       : null;
     const mostPurseRemainingTeam = teamsArr.length
       ? [...teamsArr].sort((a, b) => b.purseRemaining - a.purseRemaining)[0]
+      : null;
+    const lowestPurseTeam = teamsArr.length
+      ? [...teamsArr].sort((a, b) => a.purseRemaining - b.purseRemaining)[0]
+      : null;
+    const highestSpendingTeam = analyzedTeams.length
+      ? [...analyzedTeams].sort((a, b) => b.analysis.purseSpent - a.analysis.purseSpent)[0]
+      : null;
+    const mostBalancedTeam = analyzedTeams.length
+      ? [...analyzedTeams].sort((a, b) => b.analysis.balanceScore - a.analysis.balanceScore)[0]
       : null;
 
     return {
@@ -902,9 +1008,13 @@ class AuctionRoom {
       avgPurchasePrice,
       highestPurchase,
       biggestBargain,
+      bestValuePurchase: biggestBargain,
       highestBiddingWar,
       mostPurchasesTeam: mostPurchasesTeam ? { teamName: mostPurchasesTeam.teamName, count: mostPurchasesTeam.squad.length } : null,
-      mostPurseRemainingTeam: mostPurseRemainingTeam ? { teamName: mostPurseRemainingTeam.teamName, purseRemaining: mostPurseRemainingTeam.purseRemaining } : null
+      mostPurseRemainingTeam: mostPurseRemainingTeam ? { teamName: mostPurseRemainingTeam.teamName, purseRemaining: mostPurseRemainingTeam.purseRemaining } : null,
+      lowestPurseTeam: lowestPurseTeam ? { teamName: lowestPurseTeam.teamName, purseRemaining: lowestPurseTeam.purseRemaining } : null,
+      highestSpendingTeam: highestSpendingTeam ? { teamName: highestSpendingTeam.team.teamName, purseSpent: highestSpendingTeam.analysis.purseSpent } : null,
+      mostBalancedTeam: mostBalancedTeam ? { teamName: mostBalancedTeam.team.teamName, balanceScore: mostBalancedTeam.analysis.balanceScore } : null
     };
   }
 
@@ -963,7 +1073,26 @@ class AuctionRoom {
     const teamsList = [...this.teams.values()].map(team => ({
       ...team,
       maxBidAllowed: this.getMaxBidAllowed(team),
-      analysis: computeTeamAnalysis(team, this.settings)
+      analysis: computeTeamAnalysis(team, this.settings),
+      lotFit: this.lot ? computePlayerFit(team, this.lot.player, this.settings) : null
+    }));
+
+    const soldIds = new Set(this.soldHistory.map(s => s.player.id));
+    const unsoldIds = new Set(this.unsoldQueue.map(u => u.id));
+    const liveId = this.lot?.player?.id || null;
+    const poolCatalog = this.pool.map(p => ({
+      id: p.id,
+      name: p.name,
+      country: p.country,
+      role: p.role,
+      isOverseas: p.isOverseas,
+      rating: p.rating,
+      basePrice: p.basePrice,
+      tier: p.tier,
+      battingStyle: p.battingStyle,
+      bowlingStyle: p.bowlingStyle,
+      stats: p.stats,
+      status: p.id === liveId ? 'LIVE' : (soldIds.has(p.id) ? 'SOLD' : (unsoldIds.has(p.id) ? 'UNSOLD' : 'UPCOMING'))
     }));
 
     return {
@@ -986,6 +1115,7 @@ class AuctionRoom {
         increment: getBidIncrement(this.lot.currentBid, this.settings.incrementMode)
       } : null,
       teams: teamsList,
+      poolCatalog,
       upcomingPlayers: this.pool
         .slice(Math.max(0, this.currentIndex + 1), Math.max(0, this.currentIndex + 6))
         .map(p => ({ id: p.id, name: p.name, role: p.role, country: p.country, rating: p.rating, basePrice: p.basePrice, isOverseas: p.isOverseas })),
@@ -1009,5 +1139,6 @@ module.exports = {
   FRANCHISE_PRESETS,
   getNextBidAmount,
   getBidIncrement,
-  validateSettings
+  validateSettings,
+  computePlayerFit
 };
