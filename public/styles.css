@@ -539,6 +539,32 @@ input:focus, select:focus { border-color: var(--primary); }
 .weakness-pill { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.25); }
 .bid-footer-info { display: flex; justify-content: space-between; margin-top: 10px; flex-wrap: wrap; gap: 6px; }
 
+.upcoming-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.upcoming-chip {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(7, 11, 19, 0.55);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+.history-table-wrap { overflow-x: auto; }
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+.history-table th, .history-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.history-table th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; }
+.formation-bar { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+
 /* Right Panel */
 .right-panel { display: flex; flex-direction: column; gap: 16px; }
 .bid-history-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }

@@ -222,16 +222,25 @@ function connectWS(onOpenCallback) {
   const ws = new WebSocket(getWebSocketUrl());
   state.ws = ws;
 
+  let lastPongAt = Date.now();
+
   ws.onopen = () => {
     reconnectAttempts = 0;
+    lastPongAt = Date.now();
     const statusPill = document.getElementById('ws-status-pill');
     if (statusPill) {
       statusPill.textContent = 'Connected';
       statusPill.className = 'pill pill-accent';
     }
+    const reconnectBtn = document.getElementById('btn-ws-reconnect');
+    if (reconnectBtn) reconnectBtn.style.display = 'none';
     clearInterval(pingInterval);
     pingInterval = setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
+        if (Date.now() - lastPongAt > 36000) {
+          ws.close();
+          return;
+        }
         ws.send(JSON.stringify({ type: 'PING' }));
       }
     }, 25000);
@@ -240,7 +249,20 @@ function connectWS(onOpenCallback) {
 
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
-    if (msg.type === 'PONG') return;
+    if (msg.type === 'PONG') {
+      lastPongAt = Date.now();
+      return;
+    }
+
+    if (msg.type === 'PASS_ACK') {
+      showToast('Passed on current lot.');
+      return;
+    }
+
+    if (msg.type === 'PASS_REJECTED') {
+      showToast(msg.reason || 'Cannot pass on this lot.', true);
+      return;
+    }
 
     if (msg.type === 'LEFT_ROOM') {
       resetUIToHome();
@@ -308,12 +330,15 @@ function connectWS(onOpenCallback) {
     }
     if (state.roomCode && state.teamId && state.reconnectToken) {
       if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-        showToast('Unable to reconnect after multiple attempts. Please refresh.', true);
+        const reconnectBtn = document.getElementById('btn-ws-reconnect');
+        if (reconnectBtn) reconnectBtn.style.display = 'inline-flex';
+        showToast('Connection lost. Click Reconnect to retry.', true);
         return;
       }
-      const delay = Math.min(15000, 1000 * Math.pow(2, reconnectAttempts));
+      const jitter = Math.floor(Math.random() * 600);
+      const delay = Math.min(15000, 1000 * Math.pow(2, reconnectAttempts)) + jitter;
       reconnectAttempts++;
-      showToast(`Connection lost. Reconnecting in ${Math.round(delay / 1000)}s...`, true);
+      showToast(`Connection lost. Reconnecting in ${Math.max(1, Math.round(delay / 1000))}s...`, true);
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         connectWS(() => {
@@ -448,6 +473,18 @@ document.getElementById('btn-arena-claim-host')?.addEventListener('click', () =>
 document.getElementById('btn-nav-home')?.addEventListener('click', leaveRoomAndGoHome);
 document.getElementById('btn-back-home-empty')?.addEventListener('click', leaveRoomAndGoHome);
 document.getElementById('btn-back-home-compare')?.addEventListener('click', leaveRoomAndGoHome);
+document.getElementById('btn-ws-reconnect')?.addEventListener('click', () => {
+  reconnectAttempts = 0;
+  connectWS(() => {
+    if (state.roomCode && state.teamId && state.reconnectToken) {
+      sendAction('JOIN_ROOM', {
+        code: state.roomCode,
+        teamId: state.teamId,
+        reconnectToken: state.reconnectToken
+      });
+    }
+  });
+});
 
 document.getElementById('btn-bid-custom')?.addEventListener('click', () => {
   const lot = state.room?.lot;
@@ -726,26 +763,52 @@ function renderLiveTab(room) {
 
     const closed = ['SOLD', 'UNSOLD'].includes(lot.phase) || room.status === 'PAUSED';
     const isLeader = lot.highestBidderId === state.teamId;
+    const hasPassed = Array.isArray(lot.passedTeamIds) && lot.passedTeamIds.includes(state.teamId);
     const maxBid = myTeam ? myTeam.maxBidAllowed : 0;
     const canAffordNext = maxBid >= lot.nextBidAmount;
+    const bidDisabled = closed || isLeader || hasPassed || !canAffordNext;
 
-    btnMain.textContent = isLeader ? 'HIGHEST BIDDER' : `BID ${formatCr(lot.nextBidAmount)}`;
-    btnMain.disabled = closed || isLeader || !canAffordNext;
-    btnX2.disabled = closed || isLeader || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 2 : p.basePrice + lot.increment);
-    btnX5.disabled = closed || isLeader || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 5 : p.basePrice + lot.increment * 4);
-    btnPass.disabled = closed || isLeader;
+    btnMain.textContent = isLeader ? 'HIGHEST BIDDER' : (hasPassed ? 'PASSED LOT' : `BID ${formatCr(lot.nextBidAmount)}`);
+    btnMain.disabled = bidDisabled;
+    btnX2.disabled = closed || isLeader || hasPassed || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 2 : p.basePrice + lot.increment);
+    btnX5.disabled = closed || isLeader || hasPassed || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 5 : p.basePrice + lot.increment * 4);
+    btnPass.textContent = hasPassed ? 'Passed' : 'Pass';
+    btnPass.disabled = closed || isLeader || hasPassed;
     const customBtn = document.getElementById('btn-bid-custom');
     const customInput = document.getElementById('custom-bid-input');
-    if (customBtn) customBtn.disabled = closed || isLeader || !canAffordNext;
+    if (customBtn) customBtn.disabled = bidDisabled;
     if (customInput) {
-      customInput.disabled = closed || isLeader || !canAffordNext;
+      customInput.disabled = bidDisabled;
       customInput.min = lot.nextBidAmount;
       customInput.max = maxBid;
     }
 
     document.getElementById('my-max-bid-info').textContent = myTeam
-      ? `Max allowed bid: ${formatCr(myTeam.maxBidAllowed)} • Squad: ${myTeam.squad.length}/${room.settings.maxSquad}`
+      ? (hasPassed
+        ? 'You passed on this player (withdrawn until next lot)'
+        : `Max allowed bid: ${formatCr(myTeam.maxBidAllowed)} • Squad: ${myTeam.squad.length}/${room.settings.maxSquad}`)
       : '';
+
+    // Upcoming Players Carousel & Live Ticker
+    const upcomingCard = document.getElementById('upcoming-card');
+    const upcomingStrip = document.getElementById('upcoming-players-strip');
+    const tickerEl = document.getElementById('live-ticker-text');
+    if (upcomingCard && upcomingStrip) {
+      const up = room.upcomingPlayers || [];
+      upcomingCard.style.display = up.length ? 'block' : 'none';
+      upcomingStrip.innerHTML = up.map(u => `
+        <div class="upcoming-chip">
+          <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(u.name)}</strong>
+          <span class="muted">${u.role} • OVR ${u.rating} • ${formatCr(u.basePrice)}</span>
+        </div>
+      `).join('');
+      if (tickerEl) {
+        const lastSold = room.soldHistory?.[0];
+        tickerEl.textContent = lastSold
+          ? `Last Sold: ${lastSold.player.name} -> ${lastSold.short} (${formatCr(lastSold.soldPrice)})`
+          : 'Main Auction Live';
+      }
+    }
 
     // Bid History
     const histEl = document.getElementById('bid-history-list');
@@ -906,11 +969,23 @@ function renderCompareTab() {
   const renderXI = (team) => {
     const xi = team.squad.filter(p => team.analysis.bestXIIds.includes(p.id));
     const bench = team.squad.filter(p => (team.analysis.benchIds || []).includes(p.id));
+    const xiRoles = {
+      WK: xi.filter(p => p.role === 'WK').length,
+      BAT: xi.filter(p => p.role === 'BAT').length,
+      AR: xi.filter(p => p.role === 'AR').length,
+      BOWL: xi.filter(p => p.role === 'BOWL').length
+    };
     return `
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <strong style="color:${team.color}">${escapeHtml(team.teamName)} — Best XI (${xi.length}/11)</strong>
           <span class="muted small">Avg OVR: ${team.analysis.xiAvgRating}</span>
+        </div>
+        <div class="formation-bar">
+          <span class="pill">WK ${xiRoles.WK}</span>
+          <span class="pill">BAT ${xiRoles.BAT}</span>
+          <span class="pill">AR ${xiRoles.AR}</span>
+          <span class="pill">BOWL ${xiRoles.BOWL}</span>
         </div>
         <div class="xi-list">
           ${xi.length ? xi.map(p => `
@@ -954,6 +1029,36 @@ function renderCompareTab() {
       ${renderXI(teamB)}
     </div>
   `;
+
+  // Render Sold / Unsold Auction History Table
+  const historyEl = document.getElementById('auction-history-table');
+  if (historyEl) {
+    const soldRows = (room.soldHistory || []).map(s => `
+      <tr>
+        <td><strong>${escapeHtml(s.player.name)}</strong></td>
+        <td><span class="pill">${s.player.role}</span></td>
+        <td><span class="pill pill-gold">SOLD</span></td>
+        <td><span style="color:${s.color}">●</span> ${escapeHtml(s.teamName)}</td>
+        <td><strong>${formatCr(s.soldPrice)}</strong></td>
+      </tr>
+    `);
+    const unsoldRows = (room.unsoldPlayers || []).map(u => `
+      <tr>
+        <td>${escapeHtml(u.name)}</td>
+        <td><span class="pill">${u.role}</span></td>
+        <td><span class="pill weakness-pill">UNSOLD</span></td>
+        <td class="muted">—</td>
+        <td class="muted">Base ${formatCr(u.basePrice)}</td>
+      </tr>
+    `);
+    const allRows = [...soldRows, ...unsoldRows];
+    historyEl.innerHTML = allRows.length
+      ? `<table class="history-table">
+          <thead><tr><th>Player</th><th>Role</th><th>Status</th><th>Franchise</th><th>Price</th></tr></thead>
+          <tbody>${allRows.join('')}</tbody>
+        </table>`
+      : '<div class="muted small">No players have been hammered yet.</div>';
+  }
 }
 
 function renderChat(containerId, messages) {

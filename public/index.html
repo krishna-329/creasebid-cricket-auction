@@ -341,6 +341,7 @@
         <div class="nav-room-pill">Room: <strong id="arena-room-code">...</strong></div>
         <div class="nav-progress-pill" id="arena-progress">Connecting...</div>
         <div class="pill pill-accent" id="ws-status-pill">Connected</div>
+        <button id="btn-ws-reconnect" class="btn btn-outline btn-xs" style="display:none;">Reconnect</button>
       </div>
 
       <nav class="nav-tabs">
@@ -450,6 +451,14 @@
               <span id="bid-error-inline" class="error-text small"></span>
             </div>
           </div>
+
+          <div class="card glass-card upcoming-card" id="upcoming-card" style="display:none;">
+            <div class="panel-header" style="margin-bottom:8px;">
+              <h3 style="font-size:0.95rem;">Up Next in Pool</h3>
+              <span class="muted small" id="live-ticker-text"></span>
+            </div>
+            <div id="upcoming-players-strip" class="upcoming-strip"></div>
+          </div>
         </div>
       </section>
 
@@ -504,6 +513,14 @@
           </div>
         </div>
         <div id="h2h-comparison-body"></div>
+      </div>
+
+      <div class="card glass-card">
+        <div class="panel-header">
+          <h2>Auction History (Sold &amp; Unsold)</h2>
+          <span class="muted small">Complete lot ledger</span>
+        </div>
+        <div id="auction-history-table" class="history-table-wrap"></div>
       </div>
     </main>
   </section>

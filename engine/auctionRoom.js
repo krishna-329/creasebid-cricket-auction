@@ -448,6 +448,7 @@ class AuctionRoom {
     if (!team || !player) return { ok: false, reason: 'Invalid team or player' };
     if (this.status !== 'LIVE' || !this.lot) return { ok: false, reason: 'Auction is not live' };
     if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return { ok: false, reason: 'Lot already closed' };
+    if (this.lot.passedTeamIds.includes(team.id)) return { ok: false, reason: 'You have passed on this lot and cannot re-enter.' };
     if (this.lot.highestBidderId === team.id) return { ok: false, reason: 'You already hold the highest bid' };
     if (team.squad.length >= this.settings.maxSquad) return { ok: false, reason: 'Squad is full' };
 
@@ -492,7 +493,9 @@ class AuctionRoom {
     }
 
     const player = this.pool[this.currentIndex];
+    const lotId = `lot_${this.currentIndex}_${player.id}_${Date.now()}`;
     this.lot = {
+      lotId,
       player,
       currentBid: player.basePrice,
       highestBidderId: null,
@@ -509,8 +512,10 @@ class AuctionRoom {
 
   startLotTimer() {
     clearInterval(this.timerInterval);
+    if (!this.lot) return;
+    const targetLotId = this.lot.lotId;
     this.timerInterval = setInterval(() => {
-      if (this.status !== 'LIVE' || !this.lot) return;
+      if (this.status !== 'LIVE' || !this.lot || this.lot.lotId !== targetLotId) return;
       if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
 
       this.lot.timeLeft = Math.max(0, this.lot.timeLeft - 1);
@@ -520,7 +525,7 @@ class AuctionRoom {
       } else if (this.lot.timeLeft <= 2 && this.lot.timeLeft > 0) {
         this.lot.phase = 'GOING_TWICE';
       } else if (this.lot.timeLeft === 0) {
-        this.closeCurrentLot();
+        this.closeCurrentLot(targetLotId);
         return;
       }
 
@@ -566,8 +571,7 @@ class AuctionRoom {
     });
     this.lot.bidHistory = this.lot.bidHistory.slice(0, 12);
 
-    // Clear passed status if a new bid comes in? Keep passed optional, actually allow re-entry on new bid
-    this.lot.passedTeamIds = [];
+    // Passed teams remain withdrawn from the current lot
     this.touchActivity();
 
     this.scheduleAIBid();
@@ -575,21 +579,82 @@ class AuctionRoom {
     return { ok: true };
   }
 
+  getEligibleAICandidates() {
+    if (this.status !== 'LIVE' || !this.lot) return [];
+    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return [];
+
+    const aiTeams = [...this.teams.values()].filter(t => t.isAI);
+    if (aiTeams.length === 0) return [];
+
+    const player = this.lot.player;
+    const nextBid = getNextBidAmount(
+      this.lot.currentBid,
+      player.basePrice,
+      Boolean(this.lot.highestBidderId),
+      this.settings.incrementMode
+    );
+
+    const ratingFactor = Math.max(1.2, (player.rating - 77) * 0.78);
+    const lotsRemaining = Math.max(1, this.pool.length - this.currentIndex);
+
+    return aiTeams.filter(ai => {
+      const check = this.canTeamBid(ai, player, nextBid);
+      if (!check.ok) return false;
+
+      const pers = ai.aiPersonality || AI_PERSONALITIES[3];
+      const roleTargets = { BAT: 4, BOWL: 4, AR: 3, WK: 2 };
+      const sameRoleCount = ai.squad.filter(p => p.role === player.role).length;
+      const target = roleTargets[player.role] || 3;
+      const needBoost = sameRoleCount === 0 ? 1.3 : sameRoleCount < target ? 1.05 : 0.6;
+
+      const slotsNeededForMin = Math.max(0, this.settings.minSquad - ai.squad.length);
+      const urgencyBoost = slotsNeededForMin > 0 && lotsRemaining <= slotsNeededForMin + 4 ? 1.35 : 1.0;
+
+      const purseScale = ai.purseRemaining / this.settings.purse;
+      const roleBias = (pers.roleBias && pers.roleBias[player.role]) || 1.0;
+      const maxWilling = Math.min(
+        this.getMaxBidAllowed(ai),
+        Math.max(player.basePrice, ratingFactor * pers.aggression * roleBias * needBoost * urgencyBoost * (0.6 + purseScale * 0.7))
+      );
+      return nextBid <= maxWilling;
+    });
+  }
+
   passLot(teamId) {
-    if (this.status !== 'LIVE' || !this.lot) return;
-    if (this.lot.highestBidderId === teamId) return;
-    if (!this.lot.passedTeamIds.includes(teamId)) {
-      this.lot.passedTeamIds.push(teamId);
+    if (this.status !== 'LIVE' || !this.lot) {
+      return { ok: false, reason: 'Auction is not live.' };
+    }
+    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) {
+      return { ok: false, reason: 'Lot is already closed.' };
+    }
+    const team = this.teams.get(teamId);
+    if (!team || team.isAI) {
+      return { ok: false, reason: 'Invalid franchise.' };
+    }
+    if (this.lot.highestBidderId === teamId) {
+      return { ok: false, reason: 'Highest bidder cannot pass.' };
+    }
+    if (this.lot.passedTeamIds.includes(teamId)) {
+      return { ok: false, reason: 'You already passed on this lot.' };
     }
 
-    // If all non-highest-bidder human teams passed and no AI wants to bid, speed up
-    const activeHumans = [...this.teams.values()].filter(t => !t.isAI && t.connected && t.id !== this.lot.highestBidderId);
+    this.lot.passedTeamIds.push(teamId);
+    this.touchActivity();
+
+    const targetLotId = this.lot.lotId;
+    const activeHumans = [...this.teams.values()].filter(
+      t => !t.isAI && t.connected && t.id !== this.lot.highestBidderId
+    );
     const allHumansPassed = activeHumans.every(t => this.lot.passedTeamIds.includes(t.id));
-    if (allHumansPassed && ![...this.teams.values()].some(t => t.isAI)) {
-      this.lot.timeLeft = Math.min(this.lot.timeLeft, 2);
+    const eligibleAIs = this.getEligibleAICandidates();
+
+    if (allHumansPassed && eligibleAIs.length === 0) {
+      this.closeCurrentLot(targetLotId);
+      return { ok: true, lotId: targetLotId, closed: true };
     }
 
     this.broadcastState();
+    return { ok: true, lotId: targetLotId, closed: false };
   }
 
   scheduleAIBid() {
@@ -597,12 +662,13 @@ class AuctionRoom {
     if (this.status !== 'LIVE' || !this.lot) return;
     if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
 
+    const targetLotId = this.lot.lotId;
     const aiTeams = [...this.teams.values()].filter(t => t.isAI);
     if (aiTeams.length === 0) return;
 
     const delay = 1100 + Math.floor(Math.random() * 1400);
     this.aiTimeout = setTimeout(() => {
-      if (this.status !== 'LIVE' || !this.lot) return;
+      if (this.status !== 'LIVE' || !this.lot || this.lot.lotId !== targetLotId) return;
       if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
 
       const player = this.lot.player;
@@ -612,42 +678,28 @@ class AuctionRoom {
         Boolean(this.lot.highestBidderId),
         this.settings.incrementMode
       );
-
-      // Estimate AI valuation using personality, role needs, purse, and squad urgency
-      const ratingFactor = Math.max(1.2, (player.rating - 77) * 0.78);
-      const lotsRemaining = Math.max(1, this.pool.length - this.currentIndex);
-      const candidates = aiTeams.filter(ai => {
-        const check = this.canTeamBid(ai, player, nextBid);
-        if (!check.ok) return false;
-
-        const pers = ai.aiPersonality || AI_PERSONALITIES[3];
-        const roleTargets = { BAT: 4, BOWL: 4, AR: 3, WK: 2 };
-        const sameRoleCount = ai.squad.filter(p => p.role === player.role).length;
-        const target = roleTargets[player.role] || 3;
-        const needBoost = sameRoleCount === 0 ? 1.3 : sameRoleCount < target ? 1.05 : 0.6;
-
-        const slotsNeededForMin = Math.max(0, this.settings.minSquad - ai.squad.length);
-        const urgencyBoost = slotsNeededForMin > 0 && lotsRemaining <= slotsNeededForMin + 4 ? 1.35 : 1.0;
-
-        const purseScale = ai.purseRemaining / this.settings.purse;
-        const roleBias = (pers.roleBias && pers.roleBias[player.role]) || 1.0;
-        const maxWilling = Math.min(
-          this.getMaxBidAllowed(ai),
-          Math.max(player.basePrice, ratingFactor * pers.aggression * roleBias * needBoost * urgencyBoost * (0.6 + purseScale * 0.7))
-        );
-        return nextBid <= maxWilling;
-      });
-
+      const candidates = this.getEligibleAICandidates();
       if (candidates.length > 0) {
         const chosen = candidates[Math.floor(Math.random() * candidates.length)];
         this.placeBid(chosen.id, nextBid);
+      } else {
+        // If AI had no valid bid and all connected humans passed, close lot cleanly
+        const activeHumans = [...this.teams.values()].filter(
+          t => !t.isAI && t.connected && t.id !== this.lot.highestBidderId
+        );
+        if (activeHumans.every(t => this.lot.passedTeamIds.includes(t.id))) {
+          this.closeCurrentLot(targetLotId);
+        }
       }
     }, delay);
   }
 
-  closeCurrentLot() {
-    this.clearTimers();
+  closeCurrentLot(expectedLotId = null) {
     if (!this.lot || ['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
+    if (expectedLotId && this.lot.lotId !== expectedLotId) return;
+    this.clearTimers();
+
+    const targetLotId = this.lot.lotId;
 
     const player = this.lot.player;
     if (this.lot.highestBidderId) {
@@ -679,7 +731,7 @@ class AuctionRoom {
     this.broadcastState();
 
     this.nextLotTimeout = setTimeout(() => {
-      if (this.status === 'LIVE' && this.pendingTransition) {
+      if (this.status === 'LIVE' && this.pendingTransition && this.lot?.lotId === targetLotId) {
         this.nextLot();
       }
     }, 3000);
@@ -834,7 +886,11 @@ class AuctionRoom {
         increment: getBidIncrement(this.lot.currentBid, this.settings.incrementMode)
       } : null,
       teams: teamsList,
+      upcomingPlayers: this.pool
+        .slice(Math.max(0, this.currentIndex + 1), Math.max(0, this.currentIndex + 6))
+        .map(p => ({ id: p.id, name: p.name, role: p.role, country: p.country, rating: p.rating, basePrice: p.basePrice, isOverseas: p.isOverseas })),
       soldHistory: this.soldHistory.slice(0, 20),
+      unsoldPlayers: this.unsoldQueue.map(p => ({ id: p.id, name: p.name, role: p.role, country: p.country, rating: p.rating, basePrice: p.basePrice })),
       unsoldCount: this.unsoldQueue.length,
       chatMessages: this.chatMessages
     };

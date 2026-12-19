@@ -380,3 +380,82 @@ test('WebSocket origin validation, schema validation, and failed join rate limit
     srv.kill('SIGKILL');
   }
 });
+
+test('PASS_ACK, PASS_REJECTED, no re-entry after pass, all-pass auto-close, and stale lotId guard', async () => {
+  const PORT = 3092;
+  const srv = spawn('node', ['server.js'], { env: { ...process.env, PORT: String(PORT) } });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Server start timeout')), 5000);
+    srv.stdout.on('data', (d) => {
+      if (d.toString().includes(String(PORT))) { clearTimeout(t); resolve(); }
+    });
+  });
+
+  try {
+    const c1 = await connectClient(PORT);
+    const c2 = await connectClient(PORT);
+    const c3 = await connectClient(PORT);
+
+    c1.send(JSON.stringify({ type: 'CREATE_ROOM', ownerName: 'Host', teamName: 'Team A' }));
+    const j1 = await c1.nextMsg(m => m.type === 'JOINED_ROOM');
+    const code = j1.code;
+
+    c2.send(JSON.stringify({ type: 'JOIN_ROOM', code, ownerName: 'P2', teamName: 'Team B' }));
+    await c2.nextMsg(m => m.type === 'JOINED_ROOM');
+    c3.send(JSON.stringify({ type: 'JOIN_ROOM', code, ownerName: 'P3', teamName: 'Team C' }));
+    await c3.nextMsg(m => m.type === 'JOINED_ROOM');
+
+    c1.send(JSON.stringify({ type: 'START_AUCTION' }));
+    const live = await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.status === 'LIVE');
+    const lot = live.state.lot;
+
+    // c1 bids, then tries to pass (must get PASS_REJECTED)
+    c1.send(JSON.stringify({ type: 'PLACE_BID', amount: lot.nextBidAmount, playerId: lot.player.id }));
+    await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.highestBidderId === j1.teamId);
+
+    c1.send(JSON.stringify({ type: 'PASS_LOT' }));
+    const passRej = await c1.nextMsg(m => m.type === 'PASS_REJECTED');
+    assert.match(passRej.reason, /Highest bidder cannot pass/i);
+
+    // c2 passes -> gets PASS_ACK, cannot repeat pass, cannot bid again on same lot
+    c2.send(JSON.stringify({ type: 'PASS_LOT' }));
+    const ack2 = await c2.nextMsg(m => m.type === 'PASS_ACK');
+    assert.equal(ack2.closed, false);
+
+    c2.send(JSON.stringify({ type: 'PASS_LOT' }));
+    const dupRej = await c2.nextMsg(m => m.type === 'PASS_REJECTED');
+    assert.match(dupRej.reason, /already passed/i);
+
+    c2.send(JSON.stringify({ type: 'PLACE_BID', amount: lot.nextBidAmount + 1, playerId: lot.player.id }));
+    const bidAfterPassErr = await c2.nextMsg(m => m.type === 'ERROR');
+    assert.match(bidAfterPassErr.message, /passed on this lot/i);
+
+    // c3 (last remaining eligible human) passes -> auto-closes lot immediately as SOLD
+    c3.send(JSON.stringify({ type: 'PASS_LOT' }));
+    const ack3 = await c3.nextMsg(m => m.type === 'PASS_ACK');
+    assert.equal(ack3.closed, true);
+
+    const soldState = await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.phase === 'SOLD');
+    assert.equal(soldState.state.lot.highestBidderId, j1.teamId);
+
+    c1.close(); c2.close(); c3.close();
+  } finally {
+    srv.kill('SIGKILL');
+  }
+});
+
+test('Stale lotId guard prevents old timer/close calls from affecting newer lots', () => {
+  const room = new AuctionRoom('LOT001', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Rival', teamName: 'Team B' });
+  room.startAuction();
+
+  const firstLotId = room.lot.lotId;
+  room.nextLot();
+  assert.notEqual(room.lot.lotId, firstLotId);
+
+  // Calling closeCurrentLot with stale lotId must be a complete no-op
+  room.closeCurrentLot(firstLotId);
+  assert.equal(room.lot.phase, 'BIDDING');
+  room.clearTimers();
+});

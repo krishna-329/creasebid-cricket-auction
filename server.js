@@ -312,7 +312,12 @@ wss.on('connection', (ws, req) => {
       case 'PASS_LOT': {
         const room = rooms.get(meta.roomCode);
         if (!room) return;
-        room.passLot(meta.teamId);
+        const res = room.passLot(meta.teamId);
+        if (res.ok) {
+          send(ws, 'PASS_ACK', { lotId: res.lotId, closed: res.closed });
+        } else {
+          send(ws, 'PASS_REJECTED', { reason: res.reason });
+        }
         break;
       }
 
