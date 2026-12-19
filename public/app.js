@@ -1,3 +1,19 @@
+const COUNTRY_FLAGS = {
+  IND: '🇮🇳', AUS: '🇦🇺', ENG: '🏴󠁧󠁢󠁥󠁮󠁧󠁿', SA: '🇿🇦', WI: '🌴', NZ: '🇳🇿', AFG: '🇦🇫', SL: '🇱🇰'
+};
+
+function countryFlag(code) {
+  return COUNTRY_FLAGS[code] || '🏏';
+}
+
+function roleClass(role) {
+  if (role === 'BAT') return 'role-bat';
+  if (role === 'BOWL') return 'role-bowl';
+  if (role === 'AR') return 'role-ar';
+  if (role === 'WK') return 'role-wk';
+  return '';
+}
+
 const TEAM_COLORS = [
   '#10B981', '#0066FF', '#F59E0B', '#EF4444', '#8B5CF6',
   '#EC4899', '#06B6D4', '#F97316', '#14B8A6', '#6366F1'
@@ -533,6 +549,21 @@ document.getElementById('arena-chat-form').addEventListener('submit', (e) => {
 
 document.getElementById('compare-team-a').addEventListener('change', () => renderCompareTab());
 document.getElementById('compare-team-b').addEventListener('change', () => renderCompareTab());
+document.getElementById('squad-franchise-select')?.addEventListener('change', () => state.room && renderSquadTab(state.room));
+document.getElementById('squad-role-filter')?.addEventListener('change', () => state.room && renderSquadTab(state.room));
+document.querySelectorAll('#squad-view-tabs .nav-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#squad-view-tabs .nav-tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.squadView = btn.dataset.squadView || 'roles';
+    if (state.room) renderSquadTab(state.room);
+  });
+});
+['history-search', 'history-status-filter', 'history-role-filter', 'history-team-filter', 'history-sort']
+  .forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(id === 'history-search' ? 'input' : 'change', () => renderCompareTab());
+  });
 
 // ==================== RENDERING ====================
 function renderRoom() {
@@ -684,12 +715,14 @@ function renderLiveTab(room) {
 
     const p = lot.player;
     document.getElementById('lot-tier').textContent = p.tier;
-    document.getElementById('lot-role').textContent = p.role;
+    const lotRoleEl = document.getElementById('lot-role');
+    lotRoleEl.textContent = p.role;
+    lotRoleEl.className = `pill role-pill ${roleClass(p.role)}`;
     document.getElementById('lot-overseas').style.display = p.isOverseas ? 'inline-flex' : 'none';
     document.getElementById('lot-rating').textContent = p.rating;
     document.getElementById('lot-avatar').textContent = p.name.split(' ').map(w => w[0]).join('').slice(0, 2);
     document.getElementById('lot-name').textContent = p.name;
-    document.getElementById('lot-meta').textContent = `${p.country} • ${p.battingStyle} • ${p.bowlingStyle}`;
+    document.getElementById('lot-meta').textContent = `${countryFlag(p.country)} ${p.country} • ${p.battingStyle} • ${p.bowlingStyle}`;
     document.getElementById('lot-base').textContent = formatCr(p.basePrice);
 
     const s = p.stats;
@@ -825,39 +858,110 @@ function renderLiveTab(room) {
   renderChat('arena-chat-messages', room.chatMessages);
 }
 
+function renderPitchFormation(team) {
+  const xi = team.squad.filter(p => team.analysis.bestXIIds.includes(p.id));
+  if (!xi.length) return '<div class="muted small">No players in Best XI yet.</div>';
+  const groups = [
+    { title: 'Wicketkeeper', players: xi.filter(p => p.role === 'WK') },
+    { title: 'Batters', players: xi.filter(p => p.role === 'BAT') },
+    { title: 'All-Rounders', players: xi.filter(p => p.role === 'AR') },
+    { title: 'Bowlers (Pace & Spin)', players: xi.filter(p => p.role === 'BOWL') }
+  ];
+  return `
+    <div class="pitch-field">
+      ${groups.map(g => `
+        <div>
+          <div class="pitch-row-title">${g.title} (${g.players.length})</div>
+          <div class="pitch-row-cards">
+            ${g.players.length ? g.players.map(p => `
+              <div class="pitch-player-node">
+                <span class="pill ${roleClass(p.role)}">${p.role}</span>
+                <div style="margin-top:4px;font-weight:700;font-size:0.86rem;">${countryFlag(p.country)} ${escapeHtml(p.name)}</div>
+                <div class="muted" style="font-size:0.74rem;">OVR ${p.rating} • ${formatCr(p.soldPrice)}</div>
+              </div>
+            `).join('') : '<span class="muted small">None</span>'}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
 function renderSquadTab(room) {
-  const myTeam = room.teams.find(t => t.id === state.teamId);
+  const selTeam = document.getElementById('squad-franchise-select');
+  if (selTeam) {
+    const prev = selTeam.value;
+    const key = room.teams.map(t => `${t.id}:${t.teamName}`).join('|');
+    if (selTeam.dataset.key !== key) {
+      selTeam.dataset.key = key;
+      selTeam.innerHTML = room.teams.map(t => `<option value="${t.id}">${escapeHtml(t.teamName)}</option>`).join('');
+      selTeam.value = room.teams.some(t => t.id === prev) ? prev : (state.teamId || room.teams[0]?.id);
+    }
+  }
+
+  const targetId = selTeam?.value || state.teamId;
+  const myTeam = room.teams.find(t => t.id === targetId) || room.teams[0];
   if (!myTeam) return;
   const a = myTeam.analysis;
+  const avgBuy = myTeam.squad.length ? (a.purseSpent / myTeam.squad.length).toFixed(2) : '0.00';
 
   document.getElementById('my-squad-summary').innerHTML = `
     <div>
       <h2>${escapeHtml(myTeam.teamName)}</h2>
-      <p class="muted small">Owner: ${escapeHtml(myTeam.ownerName)} • Best XI players marked with ★</p>
+      <p class="muted small">Owner: ${escapeHtml(myTeam.ownerName)} ${myTeam.isAI ? '• AI GM' : ''} • Best XI players marked with ★</p>
     </div>
     <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;">
-      <div><span class="muted small">Purse Left</span><br><strong>${formatCr(myTeam.purseRemaining)}</strong></div>
+      <div><span class="muted small">Spent / Left</span><br><strong>${formatCr(a.purseSpent)} / ${formatCr(myTeam.purseRemaining)}</strong></div>
+      <div><span class="muted small">Avg Buy</span><br><strong>₹${avgBuy} Cr</strong></div>
       <div><span class="muted small">Squad</span><br><strong>${myTeam.squad.length} / ${room.settings.maxSquad}</strong></div>
       <div><span class="muted small">Overseas</span><br><strong>${a.overseasCount} / ${room.settings.maxOverseas}</strong></div>
-      <div><span class="muted small">Team OVR</span><br><strong style="color:#6ee7b7">${a.overallScore}</strong></div>
+      <div><span class="muted small">Best XI OVR</span><br><strong style="color:#6ee7b7">${a.overallScore}</strong></div>
       <button type="button" class="btn btn-outline btn-sm" onclick="downloadTeamPoster('${myTeam.id}')">Download Poster</button>
     </div>
   `;
+
+  const roleFilter = document.getElementById('squad-role-filter')?.value || 'ALL';
+  const squadView = state.squadView || 'roles';
+  const gridEl = document.getElementById('my-squad-grid');
+  const pitchEl = document.getElementById('squad-pitch-view');
+  const benchEl = document.getElementById('squad-bench-view');
+
+  gridEl.style.display = squadView === 'roles' ? 'grid' : 'none';
+  if (pitchEl) pitchEl.style.display = squadView === 'pitch' ? 'block' : 'none';
+  if (benchEl) benchEl.style.display = squadView === 'bench' ? 'block' : 'none';
+
+  if (squadView === 'pitch' && pitchEl) {
+    pitchEl.innerHTML = renderPitchFormation(myTeam);
+    return;
+  }
+
+  if (squadView === 'bench' && benchEl) {
+    const bench = myTeam.squad.filter(p => (a.benchIds || []).includes(p.id));
+    benchEl.innerHTML = bench.length
+      ? `<div class="xi-list">${bench.map(p => `
+          <div class="squad-player-card">
+            <span>${countryFlag(p.country)} <strong>${escapeHtml(p.name)}</strong> <span class="pill ${roleClass(p.role)}" style="margin-left:6px;">${p.role}</span></span>
+            <span>OVR ${p.rating} • ${formatCr(p.soldPrice)}</span>
+          </div>
+        `).join('')}</div>`
+      : '<div class="muted small">No bench players yet (Best XI uses up to 11 players).</div>';
+    return;
+  }
 
   const roles = [
     { key: 'BAT', title: 'Batsmen' },
     { key: 'AR', title: 'All-Rounders' },
     { key: 'WK', title: 'Wicket-Keepers' },
     { key: 'BOWL', title: 'Bowlers' }
-  ];
+  ].filter(r => roleFilter === 'ALL' || r.key === roleFilter);
 
-  document.getElementById('my-squad-grid').innerHTML = roles.map(r => {
+  gridEl.innerHTML = roles.map(r => {
     const players = myTeam.squad.filter(p => p.role === r.key);
     return `
       <div class="card glass-card role-col">
         <div class="card-header" style="margin-bottom:6px;">
           <h3>${r.title}</h3>
-          <span class="pill">${players.length}</span>
+          <span class="pill ${roleClass(r.key)}">${players.length}</span>
         </div>
         ${players.length ? players.map(p => {
           const inXI = a.bestXIIds.includes(p.id);
@@ -865,7 +969,7 @@ function renderSquadTab(room) {
             <div class="squad-player-card ${inXI ? 'best-xi' : ''}">
               <div>
                 <strong>${inXI ? '★ ' : ''}${escapeHtml(p.name)}</strong>
-                <div class="muted small">${p.country} ${p.isOverseas ? '• OS' : ''} • OVR ${p.rating}</div>
+                <div class="muted small">${countryFlag(p.country)} ${p.country} ${p.isOverseas ? '• OS' : ''} • OVR ${p.rating}</div>
               </div>
               <strong>${formatCr(p.soldPrice)}</strong>
             </div>
@@ -1030,34 +1134,99 @@ function renderCompareTab() {
     </div>
   `;
 
-  // Render Sold / Unsold Auction History Table
+  // Render Auction Analytics Summary
+  const analyticsEl = document.getElementById('auction-analytics-summary');
+  if (analyticsEl && room.analytics) {
+    const an = room.analytics;
+    analyticsEl.innerHTML = [
+      ['Sold / Unsold', `${an.totalSold} / ${an.totalUnsold}`, `of ${an.totalPoolPlayers} in pool`],
+      ['Total Spending', formatCr(an.totalSpending), `Avg ${formatCr(an.avgPurchasePrice)}`],
+      ['Top Buy', an.highestPurchase ? `${an.highestPurchase.name}` : '—', an.highestPurchase ? `${formatCr(an.highestPurchase.soldPrice)} (${an.highestPurchase.teamName})` : 'No sales yet'],
+      ['Biggest Bargain', an.biggestBargain ? `${an.biggestBargain.name}` : '—', an.biggestBargain ? `OVR ${an.biggestBargain.rating} @ ${formatCr(an.biggestBargain.soldPrice)}` : 'No sales yet'],
+      ['Bidding War', an.highestBiddingWar ? `${an.highestBiddingWar.name}` : '—', an.highestBiddingWar ? `${an.highestBiddingWar.bidCount} bids • ${formatCr(an.highestBiddingWar.soldPrice)}` : 'No sales yet'],
+      ['Most Purse Left', an.mostPurseRemainingTeam ? an.mostPurseRemainingTeam.teamName : '—', an.mostPurseRemainingTeam ? formatCr(an.mostPurseRemainingTeam.purseRemaining) : '—']
+    ].map(([lbl, val, sub]) => `
+      <div class="analytic-box">
+        <div class="muted small">${lbl}</div>
+        <div class="analytic-val" style="font-size:1.15rem;margin:2px 0;">${escapeHtml(String(val))}</div>
+        <div class="muted" style="font-size:0.74rem;">${escapeHtml(String(sub))}</div>
+      </div>
+    `).join('');
+  }
+
+  // Render Searchable / Filterable Sold & Unsold Auction History Table
+  const teamFilterEl = document.getElementById('history-team-filter');
+  if (teamFilterEl) {
+    const prevT = teamFilterEl.value;
+    const tKey = room.teams.map(t => t.id).join('|');
+    if (teamFilterEl.dataset.key !== tKey) {
+      teamFilterEl.dataset.key = tKey;
+      teamFilterEl.innerHTML = `<option value="ALL">All Franchises</option>` +
+        room.teams.map(t => `<option value="${t.id}">${escapeHtml(t.teamName)}</option>`).join('');
+      teamFilterEl.value = room.teams.some(t => t.id === prevT) ? prevT : 'ALL';
+    }
+  }
+
   const historyEl = document.getElementById('auction-history-table');
   if (historyEl) {
-    const soldRows = (room.soldHistory || []).map(s => `
-      <tr>
-        <td><strong>${escapeHtml(s.player.name)}</strong></td>
-        <td><span class="pill">${s.player.role}</span></td>
-        <td><span class="pill pill-gold">SOLD</span></td>
-        <td><span style="color:${s.color}">●</span> ${escapeHtml(s.teamName)}</td>
-        <td><strong>${formatCr(s.soldPrice)}</strong></td>
-      </tr>
-    `);
-    const unsoldRows = (room.unsoldPlayers || []).map(u => `
-      <tr>
-        <td>${escapeHtml(u.name)}</td>
-        <td><span class="pill">${u.role}</span></td>
-        <td><span class="pill weakness-pill">UNSOLD</span></td>
-        <td class="muted">—</td>
-        <td class="muted">Base ${formatCr(u.basePrice)}</td>
-      </tr>
-    `);
-    const allRows = [...soldRows, ...unsoldRows];
-    historyEl.innerHTML = allRows.length
+    const q = (document.getElementById('history-search')?.value || '').trim().toLowerCase();
+    const stFilter = document.getElementById('history-status-filter')?.value || 'ALL';
+    const rFilter = document.getElementById('history-role-filter')?.value || 'ALL';
+    const tFilter = document.getElementById('history-team-filter')?.value || 'ALL';
+    const sortBy = document.getElementById('history-sort')?.value || 'LOT';
+
+    const items = [
+      ...(room.soldHistory || []).map(s => ({
+        lotNumber: s.lotNumber || '-',
+        name: s.player.name,
+        country: s.player.country,
+        role: s.player.role,
+        rating: s.player.rating,
+        status: 'SOLD',
+        teamId: s.teamId,
+        teamName: s.teamName,
+        color: s.color,
+        price: s.soldPrice
+      })),
+      ...(room.unsoldPlayers || []).map(u => ({
+        lotNumber: '-',
+        name: u.name,
+        country: u.country,
+        role: u.role,
+        rating: u.rating,
+        status: 'UNSOLD',
+        teamId: '',
+        teamName: '—',
+        color: '',
+        price: u.basePrice
+      }))
+    ].filter(item => {
+      if (q && !item.name.toLowerCase().includes(q)) return false;
+      if (stFilter !== 'ALL' && item.status !== stFilter) return false;
+      if (rFilter !== 'ALL' && item.role !== rFilter) return false;
+      if (tFilter !== 'ALL' && item.teamId !== tFilter) return false;
+      return true;
+    });
+
+    if (sortBy === 'PRICE_DESC') items.sort((a, b) => b.price - a.price);
+    else if (sortBy === 'RATING_DESC') items.sort((a, b) => b.rating - a.rating);
+
+    historyEl.innerHTML = items.length
       ? `<table class="history-table">
-          <thead><tr><th>Player</th><th>Role</th><th>Status</th><th>Franchise</th><th>Price</th></tr></thead>
-          <tbody>${allRows.join('')}</tbody>
+          <thead><tr><th>Lot</th><th>Player</th><th>Role</th><th>OVR</th><th>Status</th><th>Franchise</th><th>Price</th></tr></thead>
+          <tbody>${items.map(it => `
+            <tr>
+              <td class="muted">${it.lotNumber}</td>
+              <td><strong>${countryFlag(it.country)} ${escapeHtml(it.name)}</strong></td>
+              <td><span class="pill ${roleClass(it.role)}">${it.role}</span></td>
+              <td>${it.rating}</td>
+              <td><span class="pill ${it.status === 'SOLD' ? 'pill-gold' : 'weakness-pill'}">${it.status}</span></td>
+              <td>${it.status === 'SOLD' ? `<span style="color:${it.color}">●</span> ${escapeHtml(it.teamName)}` : '<span class="muted">—</span>'}</td>
+              <td><strong>${it.status === 'SOLD' ? formatCr(it.price) : `Base ${formatCr(it.price)}`}</strong></td>
+            </tr>
+          `).join('')}</tbody>
         </table>`
-      : '<div class="muted small">No players have been hammered yet.</div>';
+      : '<div class="muted small">No matching players in auction history.</div>';
   }
 }
 

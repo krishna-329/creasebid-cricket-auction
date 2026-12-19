@@ -4,6 +4,7 @@ const path = require('path');
 const express = require('express');
 const { WebSocketServer } = require('ws');
 const { AuctionRoom, FRANCHISE_PRESETS, validateSettings } = require('./engine/auctionRoom');
+const { RoomStore } = require('./engine/roomStore');
 
 const PORT = process.env.PORT || 3000;
 const NODE_ENV = process.env.NODE_ENV || 'development';
@@ -110,8 +111,9 @@ const wss = new WebSocketServer({
   }
 });
 
+const roomStore = new RoomStore();
 // roomCode -> AuctionRoom
-const rooms = new Map();
+const rooms = roomStore.loadRooms(broadcastRoomState);
 // ws -> { roomCode, teamId }
 const clientMeta = new Map();
 
@@ -131,6 +133,7 @@ function send(ws, type, payload = {}) {
 }
 
 function broadcastRoomState(room) {
+  roomStore.saveRooms(rooms);
   const state = room.getPublicState();
   for (const [ws, meta] of clientMeta.entries()) {
     if (meta.roomCode === room.code && ws.readyState === ws.OPEN) {
@@ -195,6 +198,7 @@ wss.on('connection', (ws, req) => {
         });
         const reconnectToken = room.issueReconnectToken(teamId);
         rooms.set(code, room);
+        roomStore.saveRooms(rooms);
         meta.roomCode = code;
         meta.teamId = teamId;
 
@@ -449,5 +453,8 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 server.listen(PORT, () => {
-  console.log(`Cricket Auction Arena running at http://localhost:${PORT}`);
+  if (NODE_ENV === 'production' && ALLOWED_ORIGIN === '*') {
+    console.warn('[WARN] NODE_ENV=production with ALLOWED_ORIGIN=*; consider setting ALLOWED_ORIGIN to your frontend domain.');
+  }
+  console.log(`Cricket Auction Arena running at http://localhost:${PORT} (env=${NODE_ENV}, restoredRooms=${rooms.size})`);
 });

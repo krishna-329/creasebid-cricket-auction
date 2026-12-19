@@ -483,10 +483,32 @@
       </aside>
     </main>
 
-    <!-- TAB 2: MY SQUAD -->
+    <!-- TAB 2: FRANCHISE DASHBOARD / MY SQUAD -->
     <main id="tab-squad" class="tab-panel squad-layout">
       <div class="card glass-card squad-summary-bar" id="my-squad-summary"></div>
+      <div class="card glass-card" style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label style="flex-direction:row;align-items:center;gap:8px;">
+            <span>Franchise:</span>
+            <select id="squad-franchise-select"></select>
+          </label>
+          <select id="squad-role-filter">
+            <option value="ALL">All Roles</option>
+            <option value="BAT">Batsmen (BAT)</option>
+            <option value="AR">All-Rounders (AR)</option>
+            <option value="WK">Wicket-Keepers (WK)</option>
+            <option value="BOWL">Bowlers (BOWL)</option>
+          </select>
+        </div>
+        <div class="nav-tabs" id="squad-view-tabs">
+          <button type="button" class="nav-tab active" data-squad-view="roles">Full Squad</button>
+          <button type="button" class="nav-tab" data-squad-view="pitch">Best XI Pitch</button>
+          <button type="button" class="nav-tab" data-squad-view="bench">Bench</button>
+        </div>
+      </div>
       <div class="squad-roles-grid" id="my-squad-grid"></div>
+      <div id="squad-pitch-view" class="card glass-card" style="display:none;"></div>
+      <div id="squad-bench-view" class="card glass-card" style="display:none;"></div>
     </main>
 
     <!-- TAB 3: COMPARE TEAMS -->
@@ -517,8 +539,36 @@
 
       <div class="card glass-card">
         <div class="panel-header">
+          <h2>Auction Analytics &amp; Highlights</h2>
+          <span class="muted small">Live computed from auction ledger</span>
+        </div>
+        <div id="auction-analytics-summary" class="analytics-grid"></div>
+      </div>
+
+      <div class="card glass-card">
+        <div class="panel-header" style="flex-wrap:wrap;gap:10px;">
           <h2>Auction History (Sold &amp; Unsold)</h2>
-          <span class="muted small">Complete lot ledger</span>
+          <div class="history-filters">
+            <input type="text" id="history-search" placeholder="Search player..." />
+            <select id="history-status-filter">
+              <option value="ALL">All Status</option>
+              <option value="SOLD">Sold Only</option>
+              <option value="UNSOLD">Unsold Only</option>
+            </select>
+            <select id="history-role-filter">
+              <option value="ALL">All Roles</option>
+              <option value="BAT">BAT</option>
+              <option value="AR">AR</option>
+              <option value="WK">WK</option>
+              <option value="BOWL">BOWL</option>
+            </select>
+            <select id="history-team-filter"><option value="ALL">All Franchises</option></select>
+            <select id="history-sort">
+              <option value="LOT">Recent / Lot</option>
+              <option value="PRICE_DESC">Price: High-Low</option>
+              <option value="RATING_DESC">Rating: High-Low</option>
+            </select>
+          </div>
         </div>
         <div id="auction-history-table" class="history-table-wrap"></div>
       </div>

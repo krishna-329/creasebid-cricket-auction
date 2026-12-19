@@ -711,12 +711,14 @@ class AuctionRoom {
 
       this.lot.phase = 'SOLD';
       this.soldHistory.unshift({
+        lotNumber: this.currentIndex + 1,
         player: boughtPlayer,
         teamId: winner.id,
         teamName: winner.teamName,
         short: winner.short,
         color: winner.color,
-        soldPrice
+        soldPrice,
+        bidCount: this.lot.bidHistory.length
       });
       this.pushSystemChat(`HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr.`);
     } else {
@@ -859,6 +861,104 @@ class AuctionRoom {
     clearTimeout(this.nextLotTimeout);
   }
 
+  getAuctionAnalytics() {
+    const totalSold = this.soldHistory.length;
+    const totalUnsold = this.unsoldQueue.length;
+    const totalPoolPlayers = this.pool.length;
+    const totalSpending = roundCr(this.soldHistory.reduce((s, item) => s + item.soldPrice, 0));
+    const avgPurchasePrice = totalSold > 0 ? roundCr(totalSpending / totalSold) : 0;
+
+    let highestPurchase = null;
+    let biggestBargain = null;
+    let highestBiddingWar = null;
+
+    for (const s of this.soldHistory) {
+      if (!highestPurchase || s.soldPrice > highestPurchase.soldPrice) {
+        highestPurchase = { name: s.player.name, teamName: s.teamName, soldPrice: s.soldPrice, rating: s.player.rating };
+      }
+      const valueRatio = s.player.rating / Math.max(0.5, s.soldPrice);
+      if (!biggestBargain || valueRatio > biggestBargain.valueRatio) {
+        biggestBargain = { name: s.player.name, teamName: s.teamName, soldPrice: s.soldPrice, rating: s.player.rating, valueRatio: roundCr(valueRatio) };
+      }
+      const bids = s.bidCount || 1;
+      if (!highestBiddingWar || bids > highestBiddingWar.bidCount) {
+        highestBiddingWar = { name: s.player.name, teamName: s.teamName, soldPrice: s.soldPrice, bidCount: bids };
+      }
+    }
+
+    const teamsArr = [...this.teams.values()];
+    const mostPurchasesTeam = teamsArr.length
+      ? [...teamsArr].sort((a, b) => b.squad.length - a.squad.length)[0]
+      : null;
+    const mostPurseRemainingTeam = teamsArr.length
+      ? [...teamsArr].sort((a, b) => b.purseRemaining - a.purseRemaining)[0]
+      : null;
+
+    return {
+      totalPoolPlayers,
+      totalSold,
+      totalUnsold,
+      totalSpending,
+      avgPurchasePrice,
+      highestPurchase,
+      biggestBargain,
+      highestBiddingWar,
+      mostPurchasesTeam: mostPurchasesTeam ? { teamName: mostPurchasesTeam.teamName, count: mostPurchasesTeam.squad.length } : null,
+      mostPurseRemainingTeam: mostPurseRemainingTeam ? { teamName: mostPurseRemainingTeam.teamName, purseRemaining: mostPurseRemainingTeam.purseRemaining } : null
+    };
+  }
+
+  toSnapshot() {
+    return {
+      code: this.code,
+      status: this.status,
+      hostTeamId: this.hostTeamId,
+      settings: this.settings,
+      pool: this.pool,
+      currentIndex: this.currentIndex,
+      unsoldQueue: this.unsoldQueue,
+      soldHistory: this.soldHistory,
+      chatMessages: this.chatMessages,
+      isUnsoldRound: this.isUnsoldRound,
+      pendingTransition: this.pendingTransition,
+      lastActivityAt: this.lastActivityAt,
+      lot: this.lot,
+      teams: [...this.teams.values()],
+      teamSecrets: [...this.teamSecrets.entries()]
+    };
+  }
+
+  static fromSnapshot(snap, onBroadcast) {
+    if (!snap || !snap.code) return null;
+    const room = new AuctionRoom(snap.code, 'Host', 'Team', snap.settings, onBroadcast);
+    room.status = snap.status === 'LIVE' ? 'PAUSED' : (snap.status || 'LOBBY');
+    room.hostTeamId = snap.hostTeamId || null;
+    room.pool = Array.isArray(snap.pool) ? snap.pool : [];
+    room.currentIndex = typeof snap.currentIndex === 'number' ? snap.currentIndex : -1;
+    room.unsoldQueue = Array.isArray(snap.unsoldQueue) ? snap.unsoldQueue : [];
+    room.soldHistory = Array.isArray(snap.soldHistory) ? snap.soldHistory : [];
+    room.chatMessages = Array.isArray(snap.chatMessages) ? snap.chatMessages : [];
+    room.isUnsoldRound = Boolean(snap.isUnsoldRound);
+    room.pendingTransition = Boolean(snap.pendingTransition);
+    room.lastActivityAt = snap.lastActivityAt || Date.now();
+    room.lot = snap.lot || null;
+
+    if (Array.isArray(snap.teams)) {
+      for (const t of snap.teams) {
+        room.teams.set(t.id, { ...t, connected: false });
+      }
+    }
+    if (Array.isArray(snap.teamSecrets)) {
+      for (const [k, v] of snap.teamSecrets) {
+        room.teamSecrets.set(k, v);
+      }
+    }
+    if (snap.status === 'LIVE') {
+      room.pushSystemChat('Server restarted — auction paused. Host can resume when ready.');
+    }
+    return room;
+  }
+
   getPublicState() {
     const teamsList = [...this.teams.values()].map(team => ({
       ...team,
@@ -889,9 +989,10 @@ class AuctionRoom {
       upcomingPlayers: this.pool
         .slice(Math.max(0, this.currentIndex + 1), Math.max(0, this.currentIndex + 6))
         .map(p => ({ id: p.id, name: p.name, role: p.role, country: p.country, rating: p.rating, basePrice: p.basePrice, isOverseas: p.isOverseas })),
-      soldHistory: this.soldHistory.slice(0, 20),
+      soldHistory: this.soldHistory,
       unsoldPlayers: this.unsoldQueue.map(p => ({ id: p.id, name: p.name, role: p.role, country: p.country, rating: p.rating, basePrice: p.basePrice })),
       unsoldCount: this.unsoldQueue.length,
+      analytics: this.getAuctionAnalytics(),
       chatMessages: this.chatMessages
     };
   }

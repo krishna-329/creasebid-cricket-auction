@@ -565,6 +565,49 @@ input:focus, select:focus { border-color: var(--primary); }
 .history-table th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; }
 .formation-bar { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 
+/* Role-specific visual treatments */
+.role-bat { background: rgba(59, 130, 246, 0.18); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.35); }
+.role-bowl { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+.role-ar { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
+.role-wk { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+
+/* Analytics & History Filters */
+.analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+.analytic-box {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(7, 11, 19, 0.55);
+  border: 1px solid var(--border);
+}
+.analytic-box .analytic-val { font-family: 'Rajdhani', sans-serif; font-size: 1.35rem; font-weight: 700; color: #6ee7b7; }
+.history-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.history-filters input, .history-filters select { padding: 6px 10px; font-size: 0.82rem; }
+
+/* Cricket Pitch Best XI Formation */
+.pitch-field {
+  background: radial-gradient(ellipse at center, rgba(16, 185, 129, 0.16) 0%, rgba(7, 11, 19, 0.85) 75%);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pitch-row-title { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); text-align: center; margin-bottom: 6px; }
+.pitch-row-cards { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
+.pitch-player-node {
+  min-width: 145px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(12, 19, 34, 0.92);
+  border: 1px solid var(--border);
+  text-align: center;
+}
+
 /* Right Panel */
 .right-panel { display: flex; flex-direction: column; gap: 16px; }
 .bid-history-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }

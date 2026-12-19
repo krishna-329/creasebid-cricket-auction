@@ -1,8 +1,12 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
 const { AuctionRoom, validateSettings } = require('../engine/auctionRoom');
+const { RoomStore } = require('../engine/roomStore');
 const { PLAYERS, getEligiblePlayers, buildAuctionPool } = require('../data/players');
 
 // ==================== 1. UNIT & DOMAIN TESTS ====================
@@ -458,4 +462,77 @@ test('Stale lotId guard prevents old timer/close calls from affecting newer lots
   room.closeCurrentLot(firstLotId);
   assert.equal(room.lot.phase, 'BIDDING');
   room.clearTimers();
+});
+
+test('RoomStore snapshot persistence restores active/completed rooms, purses, squads, and reconnect tokens', () => {
+  const tmpFile = path.join(os.tmpdir(), `creasebid-test-${Date.now()}.json`);
+  const store = new RoomStore(tmpFile);
+  const roomsMap = new Map();
+
+  const room = new AuctionRoom('PERS01', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Friend', teamName: 'Team B' });
+  const tok1 = room.issueReconnectToken('t1');
+  room.startAuction();
+  room.placeBid('t1', 3.0, room.lot.player.id);
+  room.closeCurrentLot();
+  room.clearTimers();
+
+  roomsMap.set('PERS01', room);
+  assert.equal(store.saveRooms(roomsMap), true);
+
+  const restoredMap = store.loadRooms(null);
+  assert.equal(restoredMap.size, 1);
+  const r2 = restoredMap.get('PERS01');
+  assert.equal(r2.teams.get('t1').purseRemaining, 97);
+  assert.equal(r2.teams.get('t1').squad.length, 1);
+  assert.equal(r2.verifyReconnectToken('t1', tok1), true);
+  assert.equal(r2.verifyReconnectToken('t1', 'bad_token_1234567890'), false);
+  assert.equal(r2.status, 'PAUSED');
+
+  try { fs.unlinkSync(tmpFile); } catch {}
+});
+
+test('getAuctionAnalytics computes accurate sales totals, top buy, bargain, and unsold count', () => {
+  const room = new AuctionRoom('ANA001', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Friend', teamName: 'Team B' });
+  room.startAuction();
+
+  room.placeBid('t1', 5.0, room.lot.player.id);
+  room.closeCurrentLot();
+  room.nextLot();
+  room.closeCurrentLot();
+
+  const an = room.getAuctionAnalytics();
+  assert.equal(an.totalSold, 1);
+  assert.equal(an.totalUnsold, 1);
+  assert.equal(an.totalSpending, 5);
+  assert.equal(an.avgPurchasePrice, 5);
+  assert.equal(an.highestPurchase.soldPrice, 5);
+  assert.equal(an.mostPurchasesTeam.count, 1);
+  room.clearTimers();
+});
+
+test('Oversized WebSocket payload (>16KB) is rejected safely', async () => {
+  const PORT = 3091;
+  const srv = spawn('node', ['server.js'], { env: { ...process.env, PORT: String(PORT), DISABLE_SNAPSHOT: 'true' } });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Server start timeout')), 5000);
+    srv.stdout.on('data', (d) => {
+      if (d.toString().includes(String(PORT))) { clearTimeout(t); resolve(); }
+    });
+  });
+
+  try {
+    const ws = new WebSocket(`ws://localhost:${PORT}`);
+    await new Promise(r => ws.on('open', r));
+    const huge = JSON.stringify({ type: 'SEND_CHAT', text: 'x'.repeat(20000) });
+    const closePromise = new Promise(r => ws.on('close', (code) => r(code)));
+    ws.send(huge);
+    const closeCode = await closePromise;
+    assert.equal(closeCode, 1009);
+  } finally {
+    srv.kill('SIGKILL');
+  }
 });
