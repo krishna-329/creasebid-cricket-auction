@@ -736,3 +736,77 @@ test('Stage 6: Franchise Fit Score, Smart Recommendations, AI Purchase Explanati
   assert.ok(room.soldHistory[0].aiReason && room.soldHistory[0].aiReason.includes('signed'));
   room.clearTimers();
 });
+
+test('Phase 18: RTM Card acceptance, decline, unauthorized guard, and zero duplicate ownership', () => {
+  const room = new AuctionRoom('RTM001', 'Host', 'Team A', { purse: 100, rtmCount: 1, poolSize: 24 });
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  const t2 = room.addTeam({ teamId: 't2', ownerName: 'Friend', teamName: 'Team B' });
+  room.startAuction();
+
+  // Force Lot 1 previousTeamId = t2 and t1 wins the bidding
+  room.lot.player.previousTeamId = 't2';
+  room.placeBid('t1', 4.0, room.lot.player.id);
+  room.closeCurrentLot();
+
+  assert.equal(room.lot.phase, 'RTM_PENDING');
+  assert.equal(room.lot.rtmTeamId, 't2');
+  assert.equal(room.resolveRTM('t1', true).ok, false); // Unauthorized team cannot use RTM
+
+  // t2 accepts RTM
+  const res = room.resolveRTM('t2', true);
+  assert.equal(res.ok, true);
+  assert.equal(res.accepted, true);
+  assert.equal(room.lot.phase, 'SOLD');
+  assert.equal(t2.rtmRemaining, 0);
+  assert.equal(t2.purseRemaining, 96);
+  assert.equal(t2.squad.length, 1);
+  assert.equal(t1.squad.length, 0);
+
+  // Lot 2: t2 has 0 RTM left -> goes straight to SOLD without RTM_PENDING
+  room.nextLot();
+  room.lot.player.previousTeamId = 't2';
+  room.placeBid('t1', 3.0, room.lot.player.id);
+  room.closeCurrentLot();
+  assert.equal(room.lot.phase, 'SOLD');
+  assert.equal(t1.squad.length, 1);
+
+  // Lot 3: t1 has 1 RTM left and declines -> original winner t2 gets player
+  room.nextLot();
+  room.lot.player.previousTeamId = 't1';
+  room.placeBid('t2', 3.0, room.lot.player.id);
+  room.closeCurrentLot();
+  assert.equal(room.lot.phase, 'RTM_PENDING');
+  const dec = room.resolveRTM('t1', false);
+  assert.equal(dec.ok, true);
+  assert.equal(dec.accepted, false);
+  assert.equal(t1.rtmRemaining, 1);
+  assert.equal(t2.squad.length, 2);
+  room.clearTimers();
+});
+
+test('Phase 18: AI Difficulty settings & Advisory Strategy Assistant (available targets only)', () => {
+  const cfg = validateSettings({ aiDifficulty: 'EXPERT', rtmCount: 2, poolSize: 24 });
+  assert.equal(cfg.ok, true);
+  assert.equal(cfg.settings.aiDifficulty, 'EXPERT');
+  assert.equal(cfg.settings.rtmCount, 2);
+
+  const room = new AuctionRoom('STRAT1', 'Host', 'Team A', cfg.settings);
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Friend', teamName: 'Team B' });
+  room.startAuction();
+
+  // Buy Lot 1 so it's no longer available
+  const firstPlayer = room.lot.player;
+  room.placeBid('t1', 2.0, firstPlayer.id);
+  room.closeCurrentLot();
+  room.nextLot();
+
+  const pub = room.getPublicState();
+  const sa = pub.teams.find(t => t.id === 't1').strategyAdvice;
+  assert.ok(sa && sa.suggestedMin <= sa.suggestedMax);
+  assert.ok(sa.maxSafeBid > 0);
+  assert.ok(Array.isArray(sa.recommendedTargets));
+  // Already-bought player must never appear in recommendedTargets
+  assert.ok(sa.recommendedTargets.every(rt => rt.id !== firstPlayer.id));
+  room.clearTimers();
+});

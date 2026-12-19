@@ -15,10 +15,11 @@ const FRANCHISE_PRESETS = [
 ];
 
 const AI_PERSONALITIES = [
-  { id: 'AGGRESSIVE', label: 'Star Chaser', aggression: 1.25, roleBias: { BAT: 1.15, AR: 1.2, WK: 1.1, BOWL: 1.0 } },
-  { id: 'VALUE_HUNTER', label: 'Moneyball GM', aggression: 0.85, roleBias: { BAT: 1.0, AR: 1.15, WK: 1.0, BOWL: 1.05 } },
-  { id: 'BOWLING_FIRST', label: 'Pace & Spin', aggression: 1.05, roleBias: { BAT: 0.95, AR: 1.1, WK: 1.0, BOWL: 1.3 } },
-  { id: 'BALANCED', label: 'Balanced GM', aggression: 1.0, roleBias: { BAT: 1.05, AR: 1.1, WK: 1.15, BOWL: 1.05 } }
+  { id: 'AGGRESSIVE', label: 'Aggressive Buyer', aggression: 1.25, roleBias: { BAT: 1.15, AR: 1.2, WK: 1.1, BOWL: 1.0 } },
+  { id: 'VALUE_HUNTER', label: 'Value Hunter', aggression: 0.85, roleBias: { BAT: 1.0, AR: 1.15, WK: 1.0, BOWL: 1.05 } },
+  { id: 'SPECIALIST_HUNTER', label: 'Specialist Hunter', aggression: 1.08, roleBias: { BAT: 0.95, AR: 1.1, WK: 1.15, BOWL: 1.3 } },
+  { id: 'BUDGET_MANAGER', label: 'Budget Manager', aggression: 0.88, roleBias: { BAT: 1.05, AR: 1.05, WK: 1.1, BOWL: 1.05 } },
+  { id: 'BALANCED', label: 'Balanced Strategist', aggression: 1.02, roleBias: { BAT: 1.08, AR: 1.12, WK: 1.15, BOWL: 1.08 } }
 ];
 
 function sanitizeHexColor(color, fallback = '#10B981') {
@@ -53,6 +54,11 @@ function validateSettings(raw = {}) {
   const incrementMode = ['STANDARD', 'FAST', 'HIGH'].includes(raw.incrementMode) ? raw.incrementMode : 'STANDARD';
   const categoryFilter = ['ALL', 'ELITE', 'DOMESTIC_ONLY'].includes(raw.categoryFilter) ? raw.categoryFilter : 'ALL';
   const roleFilter = ['ALL', 'BAT_AR', 'BOWL_AR'].includes(raw.roleFilter) ? raw.roleFilter : 'ALL';
+  const aiDifficulty = ['EASY', 'MEDIUM', 'HARD', 'EXPERT'].includes(raw.aiDifficulty) ? raw.aiDifficulty : 'MEDIUM';
+  const defaultRtm = format === 'MEGA' ? 2 : 0;
+  const rtmCount = raw.rtmCount !== undefined
+    ? Math.min(3, Math.max(0, Math.floor(Number(raw.rtmCount))))
+    : defaultRtm;
 
   // Format-specific rules: Mega Auction enforces deeper squads (>=12 min, >=15 max, >=40 pool)
   if (format === 'MEGA') {
@@ -88,7 +94,9 @@ function validateSettings(raw = {}) {
       incrementMode,
       format,
       categoryFilter,
-      roleFilter
+      roleFilter,
+      aiDifficulty,
+      rtmCount
     }
   };
 }
@@ -374,6 +382,43 @@ function explainAIPurchase(winner, player, settings) {
   return `${persLabel} signed ${player.name} — ${fit.reason}`;
 }
 
+function computeStrategyAdvice(team, player, nextBid, maxSafeBid, upcomingPool, settings) {
+  const fit = computePlayerFit(team, player, settings);
+  const fairBase = Math.max(player.basePrice, (player.rating - 77) * 0.72);
+  const fitMult = fit.score >= 85 ? 1.25 : fit.score >= 70 ? 1.0 : 0.75;
+  const suggestedMin = roundCr(Math.min(maxSafeBid, player.basePrice));
+  const suggestedMax = roundCr(Math.min(maxSafeBid, Math.max(suggestedMin, fairBase * fitMult)));
+
+  const analysis = computeTeamAnalysis(team, settings);
+  const recommendedTargets = [];
+  for (const cand of upcomingPool) {
+    if (recommendedTargets.length >= 3) break;
+    const cFit = computePlayerFit(team, cand, settings);
+    if (cFit.score >= 72) {
+      recommendedTargets.push({
+        id: cand.id,
+        name: cand.name,
+        role: cand.role,
+        rating: cand.rating,
+        basePrice: cand.basePrice,
+        fitScore: cFit.score,
+        reason: cFit.reason
+      });
+    }
+  }
+
+  return {
+    suggestedMin,
+    suggestedMax,
+    maxSafeBid,
+    purseAfterBid: roundCr(Math.max(0, team.purseRemaining - nextBid)),
+    fitScore: fit.score,
+    fitReason: fit.reason,
+    primaryNeed: analysis.recommendations[0] || 'Squad well balanced.',
+    recommendedTargets
+  };
+}
+
 class AuctionRoom {
   constructor(code, hostName, hostTeamName, settings = {}, onBroadcast) {
     this.code = code;
@@ -451,6 +496,7 @@ class AuctionRoom {
       aiPersonality,
       connected: !isAI,
       purseRemaining: this.settings.purse,
+      rtmRemaining: this.settings.rtmCount,
       squad: []
     };
 
@@ -535,7 +581,7 @@ class AuctionRoom {
   canTeamBid(team, player, amount) {
     if (!team || !player) return { ok: false, reason: 'Invalid team or player' };
     if (this.status !== 'LIVE' || !this.lot) return { ok: false, reason: 'Auction is not live' };
-    if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return { ok: false, reason: 'Lot already closed' };
+    if (['SOLD', 'UNSOLD', 'RTM_PENDING'].includes(this.lot.phase)) return { ok: false, reason: 'Lot is not open for bidding' };
     if (this.lot.passedTeamIds.includes(team.id)) return { ok: false, reason: 'You have passed on this lot and cannot re-enter.' };
     if (this.lot.highestBidderId === team.id) return { ok: false, reason: 'You already hold the highest bid' };
     if (team.squad.length >= this.settings.maxSquad) return { ok: false, reason: 'Squad is full' };
@@ -556,10 +602,15 @@ class AuctionRoom {
     if (this.status !== 'LOBBY') return false;
     if (this.teams.size < 2) return false;
 
+    const teamIds = [...this.teams.keys()];
     this.pool = buildAuctionPool(this.settings.poolSize, {
       categoryFilter: this.settings.categoryFilter,
       roleFilter: this.settings.roleFilter
-    });
+    }).map((p, idx) => ({
+      ...p,
+      // Assign deterministic RTM eligibility to ~40% of players when rtmCount > 0
+      previousTeamId: this.settings.rtmCount > 0 && idx % 5 < 2 ? teamIds[idx % teamIds.length] : null
+    }));
     this.currentIndex = -1;
     this.unsoldQueue = [];
     this.soldHistory = [];
@@ -607,6 +658,15 @@ class AuctionRoom {
       if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
 
       this.lot.timeLeft = Math.max(0, this.lot.timeLeft - 1);
+
+      if (this.lot.phase === 'RTM_PENDING') {
+        if (this.lot.timeLeft === 0) {
+          this.resolveRTM(this.lot.rtmTeamId, false);
+          return;
+        }
+        this.broadcastState();
+        return;
+      }
 
       if (this.lot.timeLeft <= 4 && this.lot.timeLeft > 2) {
         this.lot.phase = 'GOING_ONCE';
@@ -689,7 +749,9 @@ class AuctionRoom {
       const check = this.canTeamBid(ai, player, nextBid);
       if (!check.ok) return false;
 
-      const pers = ai.aiPersonality || AI_PERSONALITIES[3];
+      const diff = this.settings.aiDifficulty || 'MEDIUM';
+      const pers = ai.aiPersonality || AI_PERSONALITIES[4];
+      const fit = computePlayerFit(ai, player, this.settings);
       const roleTargets = { BAT: 4, BOWL: 4, AR: 3, WK: 2 };
       const sameRoleCount = ai.squad.filter(p => p.role === player.role).length;
       const target = roleTargets[player.role] || 3;
@@ -700,9 +762,20 @@ class AuctionRoom {
 
       const purseScale = ai.purseRemaining / this.settings.purse;
       const roleBias = (pers.roleBias && pers.roleBias[player.role]) || 1.0;
+
+      let diffMult = 1.0;
+      if (diff === 'EASY') {
+        diffMult = 0.72 + Math.random() * 0.25; // Suboptimal ceiling & noisy
+      } else if (diff === 'HARD') {
+        diffMult = fit.score >= 80 ? 1.18 : 0.92;
+      } else if (diff === 'EXPERT') {
+        const scarcity = lotsRemaining <= 8 ? 1.15 : 1.0;
+        diffMult = (fit.score >= 82 ? 1.25 : fit.score >= 65 ? 0.95 : 0.65) * scarcity;
+      }
+
       const maxWilling = Math.min(
         this.getMaxBidAllowed(ai),
-        Math.max(player.basePrice, ratingFactor * pers.aggression * roleBias * needBoost * urgencyBoost * (0.6 + purseScale * 0.7))
+        Math.max(player.basePrice, ratingFactor * pers.aggression * roleBias * needBoost * urgencyBoost * diffMult * (0.6 + purseScale * 0.7))
       );
       return nextBid <= maxWilling;
     });
@@ -782,47 +855,129 @@ class AuctionRoom {
     }, delay);
   }
 
+  canTeamUseRTM(team, player, price) {
+    if (!team || !player || team.rtmRemaining <= 0) return false;
+    if (team.squad.length >= this.settings.maxSquad) return false;
+    const osCount = team.squad.filter(p => p.isOverseas).length;
+    if (player.isOverseas && osCount >= this.settings.maxOverseas) return false;
+    return this.getMaxBidAllowed(team) >= price;
+  }
+
+  finalizeLotSale(winner, soldPrice, viaRTM = false) {
+    const player = this.lot.player;
+    const targetLotId = this.lot.lotId;
+
+    // Prevent duplicate purchase
+    if (winner.squad.some(p => p.id === player.id)) return;
+
+    winner.purseRemaining = roundCr(winner.purseRemaining - soldPrice);
+    const boughtPlayer = { ...player, soldPrice, boughtBy: winner.teamName, viaRTM };
+    winner.squad.push(boughtPlayer);
+
+    this.lot.highestBidderId = winner.id;
+    this.lot.phase = 'SOLD';
+    const aiReason = winner.isAI ? explainAIPurchase(winner, player, this.settings) : null;
+    this.soldHistory.unshift({
+      lotNumber: this.currentIndex + 1,
+      player: boughtPlayer,
+      teamId: winner.id,
+      teamName: winner.teamName,
+      short: winner.short,
+      color: winner.color,
+      soldPrice,
+      viaRTM,
+      bidCount: this.lot.bidHistory.length,
+      bidLog: [...this.lot.bidHistory],
+      aiReason
+    });
+    const rtmTag = viaRTM ? ' via RTM Card!' : '';
+    this.pushSystemChat(
+      aiReason
+        ? `HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr${rtmTag} (${aiReason})`
+        : `HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr${rtmTag}`
+    );
+
+    this.pendingTransition = true;
+    this.touchActivity();
+    this.broadcastState();
+
+    this.nextLotTimeout = setTimeout(() => {
+      if (this.status === 'LIVE' && this.pendingTransition && this.lot?.lotId === targetLotId) {
+        this.nextLot();
+      }
+    }, 3000);
+  }
+
+  resolveRTM(teamId, accept) {
+    if (this.status !== 'LIVE' || !this.lot || this.lot.phase !== 'RTM_PENDING') {
+      return { ok: false, reason: 'No active RTM decision.' };
+    }
+    if (this.lot.rtmTeamId !== teamId) {
+      return { ok: false, reason: 'Only the eligible franchise can exercise RTM.' };
+    }
+    this.clearTimers();
+
+    const rtmTeam = this.teams.get(teamId);
+    const originalWinner = this.teams.get(this.lot.rtmOriginalWinnerId);
+    const soldPrice = this.lot.currentBid;
+    const player = this.lot.player;
+
+    if (accept && this.canTeamUseRTM(rtmTeam, player, soldPrice)) {
+      rtmTeam.rtmRemaining = Math.max(0, rtmTeam.rtmRemaining - 1);
+      this.finalizeLotSale(rtmTeam, soldPrice, true);
+      return { ok: true, accepted: true };
+    }
+
+    if (accept) {
+      this.pushSystemChat(`${rtmTeam?.teamName || 'Franchise'} could not match ₹${soldPrice} Cr — sold to ${originalWinner.teamName}.`);
+    } else {
+      this.pushSystemChat(`${rtmTeam?.teamName || 'Franchise'} declined RTM for ${player.name}.`);
+    }
+    this.finalizeLotSale(originalWinner, soldPrice, false);
+    return { ok: true, accepted: false };
+  }
+
   closeCurrentLot(expectedLotId = null) {
-    if (!this.lot || ['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
+    if (!this.lot || ['SOLD', 'UNSOLD', 'RTM_PENDING'].includes(this.lot.phase)) return;
     if (expectedLotId && this.lot.lotId !== expectedLotId) return;
     this.clearTimers();
 
     const targetLotId = this.lot.lotId;
-
     const player = this.lot.player;
+
     if (this.lot.highestBidderId) {
       const winner = this.teams.get(this.lot.highestBidderId);
       const soldPrice = this.lot.currentBid;
-      winner.purseRemaining = roundCr(winner.purseRemaining - soldPrice);
-      const boughtPlayer = { ...player, soldPrice, boughtBy: winner.teamName };
-      winner.squad.push(boughtPlayer);
+      const rtmTeam = player.previousTeamId ? this.teams.get(player.previousTeamId) : null;
 
-      this.lot.phase = 'SOLD';
-      const aiReason = winner.isAI ? explainAIPurchase(winner, player, this.settings) : null;
-      this.soldHistory.unshift({
-        lotNumber: this.currentIndex + 1,
-        player: boughtPlayer,
-        teamId: winner.id,
-        teamName: winner.teamName,
-        short: winner.short,
-        color: winner.color,
-        soldPrice,
-        bidCount: this.lot.bidHistory.length,
-        bidLog: [...this.lot.bidHistory],
-        aiReason
-      });
-      this.pushSystemChat(
-        aiReason
-          ? `HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr. (${aiReason})`
-          : `HAMMER DOWN! ${player.name} sold to ${winner.teamName} for ₹${soldPrice} Cr.`
-      );
-    } else {
-      this.lot.phase = 'UNSOLD';
-      this.unsoldQueue.push(player);
-      this.pushSystemChat(`${player.name} goes UNSOLD.`);
+      if (rtmTeam && rtmTeam.id !== winner.id && this.canTeamUseRTM(rtmTeam, player, soldPrice)) {
+        this.lot.phase = 'RTM_PENDING';
+        this.lot.rtmTeamId = rtmTeam.id;
+        this.lot.rtmOriginalWinnerId = winner.id;
+        this.lot.timeLeft = 10;
+        this.pushSystemChat(`RTM OPPORTUNITY! ${rtmTeam.teamName} can match ₹${soldPrice} Cr for ${player.name}.`);
+        this.startLotTimer();
+        this.broadcastState();
+
+        if (rtmTeam.isAI) {
+          this.aiTimeout = setTimeout(() => {
+            if (this.status === 'LIVE' && this.lot?.lotId === targetLotId && this.lot.phase === 'RTM_PENDING') {
+              const fit = computePlayerFit(rtmTeam, player, this.settings);
+              const accept = fit.score >= 70 && soldPrice <= Math.max(player.basePrice, (player.rating - 76) * 0.85);
+              this.resolveRTM(rtmTeam.id, accept);
+            }
+          }, 1200);
+        }
+        return;
+      }
+
+      this.finalizeLotSale(winner, soldPrice, false);
+      return;
     }
 
-    this.lot.phase = this.lot.highestBidderId ? 'SOLD' : 'UNSOLD';
+    this.lot.phase = 'UNSOLD';
+    this.unsoldQueue.push(player);
+    this.pushSystemChat(`${player.name} goes UNSOLD.`);
     this.pendingTransition = true;
     this.touchActivity();
     this.broadcastState();
@@ -1070,12 +1225,21 @@ class AuctionRoom {
   }
 
   getPublicState() {
-    const teamsList = [...this.teams.values()].map(team => ({
-      ...team,
-      maxBidAllowed: this.getMaxBidAllowed(team),
-      analysis: computeTeamAnalysis(team, this.settings),
-      lotFit: this.lot ? computePlayerFit(team, this.lot.player, this.settings) : null
-    }));
+    const upcomingPool = this.pool.slice(Math.max(0, this.currentIndex + 1));
+    const nextBidAmt = this.lot
+      ? getNextBidAmount(this.lot.currentBid, this.lot.player.basePrice, Boolean(this.lot.highestBidderId), this.settings.incrementMode)
+      : 0;
+
+    const teamsList = [...this.teams.values()].map(team => {
+      const maxSafe = this.getMaxBidAllowed(team);
+      return {
+        ...team,
+        maxBidAllowed: maxSafe,
+        analysis: computeTeamAnalysis(team, this.settings),
+        lotFit: this.lot ? computePlayerFit(team, this.lot.player, this.settings) : null,
+        strategyAdvice: this.lot ? computeStrategyAdvice(team, this.lot.player, nextBidAmt, maxSafe, upcomingPool, this.settings) : null
+      };
+    });
 
     const soldIds = new Set(this.soldHistory.map(s => s.player.id));
     const unsoldIds = new Set(this.unsoldQueue.map(u => u.id));

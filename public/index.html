@@ -139,6 +139,11 @@
             <!-- Section 1: Franchise Configuration -->
             <div class="config-section">
               <div class="config-section-title">1. Franchise Configuration</div>
+              <label style="margin-bottom:10px;">Quick Franchise Preset (Optional)
+                <select id="create-preset">
+                  <option value="">Custom Franchise</option>
+                </select>
+              </label>
               <div class="form-row">
                 <label>Owner Name
                   <input type="text" id="create-owner" placeholder="e.g. Aarav" required maxlength="20" />
@@ -202,6 +207,22 @@
                     <option value="MEGA">Mega (Min 12 • 40+ Pool)</option>
                   </select>
                 </label>
+                <label>AI Difficulty
+                  <select id="setting-ai-difficulty">
+                    <option value="EASY">Easy</option>
+                    <option value="MEDIUM" selected>Medium</option>
+                    <option value="HARD">Hard</option>
+                    <option value="EXPERT">Expert</option>
+                  </select>
+                </label>
+                <label>RTM Cards
+                  <select id="setting-rtm">
+                    <option value="0">0 Cards</option>
+                    <option value="1" selected>1 Card</option>
+                    <option value="2">2 Cards</option>
+                    <option value="3">3 Cards</option>
+                  </select>
+                </label>
               </div>
             </div>
 
@@ -259,6 +280,11 @@
           <form id="join-form" class="form-stack">
             <label>Room Code
               <input type="text" id="join-code" placeholder="e.g. X7K9P2" required maxlength="8" class="code-input" />
+            </label>
+            <label>Quick Franchise Preset (Optional)
+              <select id="join-preset">
+                <option value="">Custom Franchise</option>
+              </select>
             </label>
             <div class="form-row">
               <label>Your Name
@@ -448,11 +474,14 @@
               <input type="number" id="custom-bid-input" step="0.25" min="0.5" placeholder="Custom bid (₹ Cr)" />
               <button type="button" id="btn-bid-custom" class="btn btn-outline btn-sm">Bid Custom</button>
             </div>
+            <div id="rtm-decision-box" class="fit-banner" style="display:none;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.1);"></div>
             <div class="bid-footer-info">
               <span id="my-max-bid-info" class="muted small">Max allowed bid: ₹100 Cr</span>
               <span id="bid-error-inline" class="error-text small"></span>
             </div>
           </div>
+
+          <div class="card glass-card" id="strategy-assistant-box" style="display:none;"></div>
 
           <div class="card glass-card upcoming-card" id="upcoming-card" style="display:none;">
             <div class="panel-header" style="margin-bottom:8px;">

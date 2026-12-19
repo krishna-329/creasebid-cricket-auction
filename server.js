@@ -332,6 +332,16 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
+      case 'USE_RTM': {
+        const room = rooms.get(meta.roomCode);
+        if (!room) return;
+        const res = room.resolveRTM(meta.teamId, Boolean(msg.accept));
+        if (!res.ok) {
+          send(ws, 'ERROR', { message: res.reason });
+        }
+        break;
+      }
+
       case 'NEXT_LOT': {
         const room = rooms.get(meta.roomCode);
         if (!room || room.hostTeamId !== meta.teamId) return;

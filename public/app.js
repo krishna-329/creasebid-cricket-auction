@@ -97,6 +97,8 @@ function readCreateSettings() {
     bidTimerSeconds: Number(document.getElementById('setting-timer').value),
     incrementMode: document.getElementById('setting-increment').value,
     format: document.getElementById('setting-format').value,
+    aiDifficulty: document.getElementById('setting-ai-difficulty')?.value || 'MEDIUM',
+    rtmCount: Number(document.getElementById('setting-rtm')?.value ?? 1),
     poolSize: Number(document.getElementById('setting-pool').value),
     categoryFilter: document.getElementById('setting-category').value,
     roleFilter: document.getElementById('setting-role').value,
@@ -111,14 +113,40 @@ function updateConfigSummary() {
   el.innerHTML = `
     <span><strong>Purse:</strong> ₹${s.purse} Cr</span>
     <span><strong>Squad:</strong> ${s.minSquad}–${s.maxSquad}</span>
-    <span><strong>Timer:</strong> ${s.bidTimerSeconds}s (${s.incrementMode.toLowerCase()})</span>
+    <span><strong>AI:</strong> ${s.aiDifficulty} • <strong>RTM:</strong> ${s.rtmCount}</span>
     <span><strong>Pool:</strong> ${s.poolSize} players • Max ${s.maxOverseas} OS</span>
   `;
 }
 
-['setting-purse', 'setting-squad', 'setting-min-squad', 'setting-timer', 'setting-increment', 'setting-format', 'setting-pool', 'setting-category', 'setting-role', 'setting-overseas']
+['setting-purse', 'setting-squad', 'setting-min-squad', 'setting-timer', 'setting-increment', 'setting-format', 'setting-ai-difficulty', 'setting-rtm', 'setting-pool', 'setting-category', 'setting-role', 'setting-overseas']
   .forEach(id => document.getElementById(id)?.addEventListener('change', updateConfigSummary));
 updateConfigSummary();
+
+// Populate Franchise Preset dropdowns
+fetch('/api/presets').then(r => r.ok ? r.json() : null).then(data => {
+  if (!data?.presets) return;
+  const opts = '<option value="">Custom Franchise</option>' +
+    data.presets.map((p, idx) => `<option value="${idx}">${escapeHtml(p.name)} (${p.short})</option>`).join('');
+  ['create', 'join'].forEach(mode => {
+    const sel = document.getElementById(`${mode}-preset`);
+    if (!sel) return;
+    sel.innerHTML = opts;
+    sel.addEventListener('change', () => {
+      if (sel.value === '') return;
+      const preset = data.presets[Number(sel.value)];
+      if (!preset) return;
+      const input = document.getElementById(`${mode}-team`);
+      if (input) input.value = preset.name;
+      if (mode === 'create') {
+        state.selectedCreateColor = preset.color;
+        renderColorPicker('create-colors', preset.color, c => state.selectedCreateColor = c);
+      } else {
+        state.selectedJoinColor = preset.color;
+        renderColorPicker('join-colors', preset.color, c => state.selectedJoinColor = c);
+      }
+    });
+  });
+}).catch(() => {});
 
 // Check ?room=CODE in URL
 const urlParams = new URLSearchParams(window.location.search);
@@ -837,14 +865,16 @@ function renderLiveTab(room) {
     const btnX5 = document.getElementById('btn-bid-x5');
     const btnPass = document.getElementById('btn-pass');
 
-    const closed = ['SOLD', 'UNSOLD'].includes(lot.phase) || room.status === 'PAUSED';
+    const closed = ['SOLD', 'UNSOLD', 'RTM_PENDING'].includes(lot.phase) || room.status === 'PAUSED';
     const isLeader = lot.highestBidderId === state.teamId;
     const hasPassed = Array.isArray(lot.passedTeamIds) && lot.passedTeamIds.includes(state.teamId);
     const maxBid = myTeam ? myTeam.maxBidAllowed : 0;
     const canAffordNext = maxBid >= lot.nextBidAmount;
     const bidDisabled = closed || isLeader || hasPassed || !canAffordNext;
 
-    btnMain.textContent = isLeader ? 'HIGHEST BIDDER' : (hasPassed ? 'PASSED LOT' : `BID ${formatCr(lot.nextBidAmount)}`);
+    btnMain.textContent = lot.phase === 'RTM_PENDING'
+      ? 'RTM DECISION'
+      : (isLeader ? 'HIGHEST BIDDER' : (hasPassed ? 'PASSED LOT' : `BID ${formatCr(lot.nextBidAmount)}`));
     btnMain.disabled = bidDisabled;
     btnX2.disabled = closed || isLeader || hasPassed || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 2 : p.basePrice + lot.increment);
     btnX5.disabled = closed || isLeader || hasPassed || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 5 : p.basePrice + lot.increment * 4);
@@ -857,6 +887,51 @@ function renderLiveTab(room) {
       customInput.disabled = bidDisabled;
       customInput.min = lot.nextBidAmount;
       customInput.max = maxBid;
+    }
+
+    // RTM Decision Box
+    const rtmBox = document.getElementById('rtm-decision-box');
+    if (rtmBox) {
+      if (lot.phase === 'RTM_PENDING') {
+        const rtmTeam = room.teams.find(t => t.id === lot.rtmTeamId);
+        const isMyRtm = lot.rtmTeamId === state.teamId;
+        rtmBox.style.display = 'flex';
+        rtmBox.innerHTML = isMyRtm
+          ? `<div><strong style="color:#fcd34d;">RTM Opportunity!</strong><div class="muted small">Match ${formatCr(lot.currentBid)} to sign ${escapeHtml(p.name)}? (${myTeam.rtmRemaining} RTM left)</div></div>
+             <div style="display:flex;gap:8px;">
+               <button type="button" class="btn btn-primary btn-sm" onclick="sendAction('USE_RTM', { accept: true })">Accept RTM</button>
+               <button type="button" class="btn btn-outline btn-sm" onclick="sendAction('USE_RTM', { accept: false })">Decline</button>
+             </div>`
+          : `<div><strong style="color:#fcd34d;">RTM Pending</strong><div class="muted small">Waiting for ${escapeHtml(rtmTeam?.teamName || 'franchise')} to decide on ${formatCr(lot.currentBid)}...</div></div>`;
+      } else {
+        rtmBox.style.display = 'none';
+      }
+    }
+
+    // Advisory Strategy Assistant Box
+    const stratBox = document.getElementById('strategy-assistant-box');
+    if (stratBox && myTeam?.strategyAdvice && !['SOLD', 'UNSOLD'].includes(lot.phase)) {
+      const sa = myTeam.strategyAdvice;
+      stratBox.style.display = 'block';
+      stratBox.innerHTML = `
+        <div class="panel-header" style="margin-bottom:8px;">
+          <h3 style="font-size:0.92rem;">Auction Strategy Assistant (Advisory)</h3>
+          <span class="pill pill-accent">RTM Left: ${myTeam.rtmRemaining ?? 0}</span>
+        </div>
+        <div class="muted small">
+          <strong>Suggested Spend:</strong> ${formatCr(sa.suggestedMin)} – ${formatCr(sa.suggestedMax)} •
+          <strong>Max Safe Bid:</strong> ${formatCr(sa.maxSafeBid)} •
+          <strong>Purse After Bid:</strong> ${formatCr(sa.purseAfterBid)}
+        </div>
+        <div class="muted small" style="margin-top:4px;"><strong>Priority Need:</strong> ${escapeHtml(sa.primaryNeed)}</div>
+        ${sa.recommendedTargets?.length ? `
+          <div class="rec-list" style="margin-top:8px;">
+            ${sa.recommendedTargets.map(rt => `<span class="pill" title="${escapeHtml(rt.reason)}">Target: ${escapeHtml(rt.name)} (${rt.role}, Fit ${rt.fitScore})</span>`).join('')}
+          </div>
+        ` : ''}
+      `;
+    } else if (stratBox) {
+      stratBox.style.display = 'none';
     }
 
     document.getElementById('my-max-bid-info').textContent = myTeam
