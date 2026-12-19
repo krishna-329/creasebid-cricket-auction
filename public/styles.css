@@ -116,12 +116,14 @@ body {
 .landing-nav {
   max-width: 1180px;
   margin: 0 auto;
-  padding: 18px 20px;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
-.landing-nav-actions { display: flex; align-items: center; gap: 10px; }
+.landing-nav-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Home / Landing */
 .home-container {
@@ -401,6 +403,7 @@ input:focus, select:focus { border-color: var(--primary); }
   gap: 18px;
   align-items: start;
 }
+.arena-layout > *, .center-stage, .right-panel, .panel, .card { min-width: 0; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 
 .franchise-list { display: flex; flex-direction: column; gap: 10px; max-height: 76vh; overflow-y: auto; }
@@ -727,6 +730,14 @@ input:focus, select:focus { border-color: var(--primary); }
   .settings-grid-3 { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 640px) {
+  .landing-nav { padding: 12px; }
+  .top-nav { padding: 10px 12px; }
+  .nav-left, .nav-right { flex-wrap: wrap; gap: 8px; max-width: 100%; }
+  .nav-tabs { width: 100%; justify-content: space-between; }
+  .tab-panel { padding: 12px; }
+  .card, .glass-card { padding: 14px; }
+  .leader-banner { min-width: 0; width: 100%; }
+  .custom-bid-row { flex-wrap: wrap; }
   .form-row, .settings-grid-2, .settings-grid-3, .features-strip { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(3, 1fr); }
   .squad-roles-grid { grid-template-columns: 1fr; }

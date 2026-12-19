@@ -536,3 +536,122 @@ test('Oversized WebSocket payload (>16KB) is rejected safely', async () => {
     srv.kill('SIGKILL');
   }
 });
+
+test('Natural timer expiration auto-closes lot as UNSOLD', async () => {
+  const room = new AuctionRoom('TIME01', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Friend', teamName: 'Team B' });
+  room.startAuction();
+
+  // Fast-forward timeLeft to 1s and wait for natural server tick to hit 0
+  room.lot.timeLeft = 1;
+  await new Promise(r => setTimeout(r, 1200));
+  assert.equal(room.lot.phase, 'UNSOLD');
+  assert.equal(room.unsoldQueue.length, 1);
+  room.clearTimers();
+});
+
+test('Host disconnection allows connected participant to CLAIM_HOST and control auction', async () => {
+  const PORT = 3090;
+  const srv = spawn('node', ['server.js'], { env: { ...process.env, PORT: String(PORT), DISABLE_SNAPSHOT: 'true' } });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Server start timeout')), 5000);
+    srv.stdout.on('data', (d) => {
+      if (d.toString().includes(String(PORT))) { clearTimeout(t); resolve(); }
+    });
+  });
+
+  try {
+    const c1 = await connectClient(PORT);
+    const c2 = await connectClient(PORT);
+
+    c1.send(JSON.stringify({ type: 'CREATE_ROOM', ownerName: 'Host', teamName: 'Team A' }));
+    const j1 = await c1.nextMsg(m => m.type === 'JOINED_ROOM');
+
+    c2.send(JSON.stringify({ type: 'JOIN_ROOM', code: j1.code, ownerName: 'Guest', teamName: 'Team B' }));
+    const j2 = await c2.nextMsg(m => m.type === 'JOINED_ROOM');
+
+    c1.send(JSON.stringify({ type: 'START_AUCTION' }));
+    await c2.nextMsg(m => m.type === 'ROOM_STATE' && m.state.status === 'LIVE');
+
+    // Host disconnects
+    c1.close();
+    await c2.nextMsg(m => m.type === 'ROOM_STATE' && m.state.teams.find(t => t.id === j1.teamId)?.connected === false);
+
+    // Guest claims host and successfully hammers
+    c2.send(JSON.stringify({ type: 'CLAIM_HOST' }));
+    const claimedState = await c2.nextMsg(m => m.type === 'ROOM_STATE' && m.state.hostTeamId === j2.teamId);
+    assert.equal(claimedState.state.hostTeamId, j2.teamId);
+
+    c2.send(JSON.stringify({ type: 'FORCE_HAMMER' }));
+    const unsoldState = await c2.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.phase === 'UNSOLD');
+    assert.equal(unsoldState.state.lot.phase, 'UNSOLD');
+
+    c2.close();
+  } finally {
+    srv.kill('SIGKILL');
+  }
+});
+
+test('End-to-end server restart recovery preserves room, purse, squad, and reconnects participant', async () => {
+  const PORT = 3089;
+  const snapFile = path.join(os.tmpdir(), `creasebid-e2e-restart-${Date.now()}.json`);
+
+  const startSrv = () => {
+    const s = spawn('node', ['server.js'], {
+      env: { ...process.env, PORT: String(PORT), ROOMS_SNAPSHOT_PATH: snapFile }
+    });
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Server start timeout')), 5000);
+      s.stdout.on('data', (d) => {
+        if (d.toString().includes(String(PORT))) { clearTimeout(t); resolve(s); }
+      });
+    });
+  };
+
+  let srv1 = await startSrv();
+  let code, t1, tok1;
+  try {
+    const c1 = await connectClient(PORT);
+    const c2 = await connectClient(PORT);
+    c1.send(JSON.stringify({ type: 'CREATE_ROOM', ownerName: 'Host', teamName: 'Team A' }));
+    const j1 = await c1.nextMsg(m => m.type === 'JOINED_ROOM');
+    code = j1.code; t1 = j1.teamId; tok1 = j1.reconnectToken;
+
+    c2.send(JSON.stringify({ type: 'JOIN_ROOM', code, ownerName: 'Guest', teamName: 'Team B' }));
+    await c2.nextMsg(m => m.type === 'JOINED_ROOM');
+
+    c1.send(JSON.stringify({ type: 'START_AUCTION' }));
+    const live = await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.status === 'LIVE');
+    c1.send(JSON.stringify({ type: 'PLACE_BID', amount: 4.0, playerId: live.state.lot.player.id }));
+    await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.highestBidderId === t1);
+    c1.send(JSON.stringify({ type: 'FORCE_HAMMER' }));
+    await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.phase === 'SOLD');
+
+    c1.close(); c2.close();
+  } finally {
+    srv1.kill('SIGKILL');
+    await new Promise(r => setTimeout(r, 250));
+  }
+
+  // Start fresh server instance pointing at same snapshot
+  let srv2 = await startSrv();
+  try {
+    const c1Re = await connectClient(PORT);
+    c1Re.send(JSON.stringify({ type: 'JOIN_ROOM', code, teamId: t1, reconnectToken: tok1 }));
+    const reJoined = await c1Re.nextMsg(m => m.type === 'JOINED_ROOM');
+    const restoredTeam = reJoined.state.teams.find(t => t.id === t1);
+    assert.equal(restoredTeam.purseRemaining, 96);
+    assert.equal(restoredTeam.squad.length, 1);
+    assert.equal(reJoined.state.status, 'PAUSED');
+
+    // Host resumes restored auction cleanly
+    c1Re.send(JSON.stringify({ type: 'TOGGLE_PAUSE' }));
+    const resumed = await c1Re.nextMsg(m => m.type === 'ROOM_STATE' && m.state.status === 'LIVE');
+    assert.equal(resumed.state.status, 'LIVE');
+    c1Re.close();
+  } finally {
+    srv2.kill('SIGKILL');
+    try { fs.unlinkSync(snapFile); } catch {}
+  }
+});
