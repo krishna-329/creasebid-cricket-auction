@@ -1,8 +1,25 @@
 services:
   - type: web
-    name: creasebid-cricket-auction
+    name: creasebid-ws-backend
     runtime: node
     plan: free
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FRONTEND_URL
+        value: https://creasebid-cricket-auction.vercel.app
+      - key: ALLOWED_ORIGIN
+        value: https://creasebid-cricket-auction.vercel.app
+      - key: WEBSOCKET_URL
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: creasebid-db
+          property: connectionString
+
+databases:
+  - name: creasebid-db
+    plan: free

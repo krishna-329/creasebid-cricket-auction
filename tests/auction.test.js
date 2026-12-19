@@ -655,3 +655,53 @@ test('End-to-end server restart recovery preserves room, purse, squad, and recon
     try { fs.unlinkSync(snapFile); } catch {}
   }
 });
+
+test('RoomStore PostgreSQL adapter executes atomic BEGIN/COMMIT and handles ROLLBACK safely', async () => {
+  const queries = [];
+  let shouldFail = false;
+  const mockClient = {
+    query: async (sql, params) => {
+      queries.push({ sql: sql.trim().split('\n')[0], params });
+      if (shouldFail && sql.includes('INSERT INTO franchises')) {
+        throw new Error('Simulated DB constraint failure');
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release: () => {}
+  };
+  const mockPool = {
+    connect: async () => mockClient,
+    query: async (sql) => {
+      queries.push({ sql: sql.trim().split('\n')[0] });
+      return { rowCount: 0, rows: [] };
+    },
+    end: async () => {}
+  };
+
+  const store = new RoomStore({ databaseUrl: 'postgresql://mock/test' });
+  store.pool = mockPool;
+
+  const room = new AuctionRoom('PG0001', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Friend', teamName: 'Team B' });
+  room.issueReconnectToken('t1');
+  room.startAuction();
+  room.placeBid('t1', 3.0, room.lot.player.id);
+  room.closeCurrentLot();
+  room.clearTimers();
+
+  const ok = await store.saveRoom(room);
+  assert.equal(ok, true);
+  assert.equal(queries[0].sql, 'BEGIN');
+  assert.ok(queries.some(q => q.sql.startsWith('INSERT INTO auction_rooms')));
+  assert.ok(queries.some(q => q.sql.startsWith('INSERT INTO franchises')));
+  assert.ok(queries.some(q => q.sql.startsWith('INSERT INTO auction_purchases')));
+  assert.equal(queries[queries.length - 1].sql, 'COMMIT');
+
+  // Verify ROLLBACK on error without crashing
+  queries.length = 0;
+  shouldFail = true;
+  const okFail = await store.saveRoom(room);
+  assert.equal(okFail, false);
+  assert.equal(queries[queries.length - 1].sql, 'ROLLBACK');
+});

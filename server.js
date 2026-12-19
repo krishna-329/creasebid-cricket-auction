@@ -46,7 +46,7 @@ app.use((req, res, next) => {
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, rooms: rooms.size });
+  res.json({ ok: true, rooms: rooms.size, persistence: roomStore.mode });
 });
 
 app.get('/api/presets', (_req, res) => {
@@ -448,13 +448,65 @@ setInterval(() => {
     if (!anyHumanConnected && (room.lastActivityAt || 0) < cutoff) {
       room.clearTimers();
       rooms.delete(code);
+      roomStore.deleteExpiredRoom(code).catch(() => {});
     }
   }
 }, 5 * 60 * 1000).unref();
 
-server.listen(PORT, () => {
-  if (NODE_ENV === 'production' && ALLOWED_ORIGIN === '*') {
-    console.warn('[WARN] NODE_ENV=production with ALLOWED_ORIGIN=*; consider setting ALLOWED_ORIGIN to your frontend domain.');
+let shuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Shutdown] Received ${signal}. Persisting ${rooms.size} rooms...`);
+
+  for (const room of rooms.values()) {
+    room.clearTimers();
   }
-  console.log(`Cricket Auction Arena running at http://localhost:${PORT} (env=${NODE_ENV}, restoredRooms=${rooms.size})`);
+
+  try {
+    if (roomStore.pool) {
+      await Promise.all([...rooms.values()].map(r => roomStore.saveRoom(r)));
+    } else {
+      roomStore.saveRooms(rooms);
+    }
+  } catch (err) {
+    console.error('[Shutdown] Room persistence error:', err.message);
+  }
+
+  for (const ws of wss.clients) {
+    try { ws.close(1001, 'Server shutting down'); } catch {}
+  }
+
+  server.close(async () => {
+    await roomStore.close();
+    process.exit(0);
+  });
+
+  setTimeout(async () => {
+    await roomStore.close();
+    process.exit(0);
+  }, 3000).unref();
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+async function bootstrap() {
+  if (process.env.DATABASE_URL) {
+    const loaded = await roomStore.init(broadcastRoomState);
+    for (const [code, r] of loaded.entries()) {
+      rooms.set(code, r);
+    }
+  }
+  server.listen(PORT, () => {
+    if (NODE_ENV === 'production' && ALLOWED_ORIGIN === '*') {
+      console.warn('[WARN] NODE_ENV=production with ALLOWED_ORIGIN=*; consider setting ALLOWED_ORIGIN to your frontend domain.');
+    }
+    console.log(`Cricket Auction Arena running at http://localhost:${PORT} (env=${NODE_ENV}, persistence=${roomStore.mode}, restoredRooms=${rooms.size})`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('[Bootstrap] Fatal startup error:', err);
+  process.exit(1);
 });
