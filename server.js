@@ -50,6 +50,10 @@ function broadcastRoomState(room) {
 }
 
 wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('error', () => {});
+
   clientMeta.set(ws, { roomCode: null, teamId: null, msgTimestamps: [], lastChatAt: 0 });
 
   ws.on('message', (raw) => {
@@ -255,6 +259,11 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'PING': {
+        send(ws, 'PONG');
+        break;
+      }
+
       default:
         send(ws, 'ERROR', { message: `Unknown action: ${msg.type}` });
     }
@@ -272,6 +281,18 @@ wss.on('connection', (ws) => {
     clientMeta.delete(ws);
   });
 });
+
+// WebSocket heartbeat every 25s to keep connections alive through proxies and clean dead sockets
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000).unref();
 
 // Clean up abandoned rooms every 5 minutes (no connected humans for > 30 minutes)
 setInterval(() => {

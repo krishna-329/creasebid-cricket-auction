@@ -131,9 +131,18 @@ function formatCr(val) {
 }
 
 // ==================== WEBSOCKET ====================
+let pingInterval = null;
+let reconnectTimer = null;
+const lastChatKeys = {};
+let lastCompareSelectKey = '';
+
 function connectWS(onOpenCallback) {
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
     onOpenCallback?.();
+    return;
+  }
+  if (state.ws && state.ws.readyState === WebSocket.CONNECTING) {
+    state.ws.addEventListener('open', () => onOpenCallback?.(), { once: true });
     return;
   }
 
@@ -142,13 +151,29 @@ function connectWS(onOpenCallback) {
   state.ws = ws;
 
   ws.onopen = () => {
+    clearInterval(pingInterval);
+    pingInterval = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'PING' }));
+      }
+    }, 25000);
     onOpenCallback?.();
   };
 
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
+    if (msg.type === 'PONG') return;
+
     if (msg.type === 'ERROR') {
       showToast(msg.message, true);
+      if (/Room ".*" not found/i.test(msg.message)) {
+        sessionStorage.removeItem('creasebid_room');
+        sessionStorage.removeItem('creasebid_team');
+        state.roomCode = null;
+        state.teamId = null;
+        state.room = null;
+        showView('view-home');
+      }
       const errEl = document.getElementById('bid-error-inline');
       if (errEl) {
         errEl.textContent = msg.message;
@@ -193,9 +218,11 @@ function connectWS(onOpenCallback) {
   };
 
   ws.onclose = () => {
+    clearInterval(pingInterval);
     if (state.roomCode && state.teamId) {
       showToast('Connection lost. Reconnecting...', true);
-      setTimeout(() => {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
         connectWS(() => {
           sendAction('JOIN_ROOM', { code: state.roomCode, teamId: state.teamId });
         });
@@ -696,19 +723,22 @@ function renderCompareTab() {
     </div>
   `).join('');
 
-  // Populate selectors if needed
+  // Populate selectors only when teams list changes (prevents dropdown closing during timer ticks)
   const selA = document.getElementById('compare-team-a');
   const selB = document.getElementById('compare-team-b');
   const prevA = selA.value;
   const prevB = selB.value;
+  const selectKey = room.teams.map(t => `${t.id}:${t.teamName}`).join('|');
 
-  const optionsHtml = room.teams.map(t => `<option value="${t.id}">${escapeHtml(t.teamName)}</option>`).join('');
-  selA.innerHTML = optionsHtml;
-  selB.innerHTML = optionsHtml;
-
-  selA.value = room.teams.some(t => t.id === prevA) ? prevA : (state.teamId || room.teams[0]?.id);
-  const defaultB = ranked.find(t => t.id !== selA.value)?.id || room.teams[0]?.id;
-  selB.value = room.teams.some(t => t.id === prevB) ? prevB : defaultB;
+  if (selectKey !== lastCompareSelectKey) {
+    lastCompareSelectKey = selectKey;
+    const optionsHtml = room.teams.map(t => `<option value="${t.id}">${escapeHtml(t.teamName)}</option>`).join('');
+    selA.innerHTML = optionsHtml;
+    selB.innerHTML = optionsHtml;
+    selA.value = room.teams.some(t => t.id === prevA) ? prevA : (state.teamId || room.teams[0]?.id);
+    const defaultB = ranked.find(t => t.id !== selA.value)?.id || room.teams[0]?.id;
+    selB.value = room.teams.some(t => t.id === prevB) ? prevB : defaultB;
+  }
 
   const teamA = room.teams.find(t => t.id === selA.value);
   const teamB = room.teams.find(t => t.id === selB.value);
@@ -781,6 +811,11 @@ function renderCompareTab() {
 function renderChat(containerId, messages) {
   const el = document.getElementById(containerId);
   if (!el) return;
+  const lastMsg = messages[messages.length - 1];
+  const key = `${messages.length}:${lastMsg ? lastMsg.id : ''}`;
+  if (lastChatKeys[containerId] === key) return;
+  lastChatKeys[containerId] = key;
+
   el.innerHTML = messages.map(m => {
     if (m.system) {
       return `<div class="chat-msg system">${escapeHtml(m.text)}</div>`;
