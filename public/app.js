@@ -133,8 +133,27 @@ function formatCr(val) {
 // ==================== WEBSOCKET ====================
 let pingInterval = null;
 let reconnectTimer = null;
+let reconnectAttempts = 0;
+const MAX_RECONNECT_ATTEMPTS = 8;
 const lastChatKeys = {};
 let lastCompareSelectKey = '';
+
+function getWebSocketUrl() {
+  const wsOverride = urlParams.get('ws') || window.__CREASEBID_WS_URL__;
+  if (wsOverride) return wsOverride;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}`;
+}
+
+function clearSavedSession() {
+  sessionStorage.removeItem('creasebid_room');
+  sessionStorage.removeItem('creasebid_team');
+  sessionStorage.removeItem('creasebid_token');
+  state.roomCode = null;
+  state.teamId = null;
+  state.reconnectToken = null;
+  state.room = null;
+}
 
 function connectWS(onOpenCallback) {
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
@@ -146,11 +165,11 @@ function connectWS(onOpenCallback) {
     return;
   }
 
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}`);
+  const ws = new WebSocket(getWebSocketUrl());
   state.ws = ws;
 
   ws.onopen = () => {
+    reconnectAttempts = 0;
     clearInterval(pingInterval);
     pingInterval = setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -166,12 +185,8 @@ function connectWS(onOpenCallback) {
 
     if (msg.type === 'ERROR') {
       showToast(msg.message, true);
-      if (/Room ".*" not found/i.test(msg.message)) {
-        sessionStorage.removeItem('creasebid_room');
-        sessionStorage.removeItem('creasebid_team');
-        state.roomCode = null;
-        state.teamId = null;
-        state.room = null;
+      if (/Room ".*" not found|Unauthorized|Franchise not found|another tab/i.test(msg.message)) {
+        clearSavedSession();
         showView('view-home');
       }
       const errEl = document.getElementById('bid-error-inline');
@@ -185,9 +200,11 @@ function connectWS(onOpenCallback) {
     if (msg.type === 'JOINED_ROOM') {
       state.roomCode = msg.code;
       state.teamId = msg.teamId;
+      if (msg.reconnectToken) state.reconnectToken = msg.reconnectToken;
       state.room = msg.state;
       sessionStorage.setItem('creasebid_room', msg.code);
       sessionStorage.setItem('creasebid_team', msg.teamId);
+      if (state.reconnectToken) sessionStorage.setItem('creasebid_token', state.reconnectToken);
       renderRoom();
       return;
     }
@@ -217,16 +234,27 @@ function connectWS(onOpenCallback) {
     }
   };
 
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     clearInterval(pingInterval);
-    if (state.roomCode && state.teamId) {
-      showToast('Connection lost. Reconnecting...', true);
+    if (ev.code === 4001) return; // Replaced by another tab
+    if (state.roomCode && state.teamId && state.reconnectToken) {
+      if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+        showToast('Unable to reconnect after multiple attempts. Please refresh.', true);
+        return;
+      }
+      const delay = Math.min(15000, 1000 * Math.pow(2, reconnectAttempts));
+      reconnectAttempts++;
+      showToast(`Connection lost. Reconnecting in ${Math.round(delay / 1000)}s...`, true);
       clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         connectWS(() => {
-          sendAction('JOIN_ROOM', { code: state.roomCode, teamId: state.teamId });
+          sendAction('JOIN_ROOM', {
+            code: state.roomCode,
+            teamId: state.teamId,
+            reconnectToken: state.reconnectToken
+          });
         });
-      }, 2000);
+      }, delay);
     }
   };
 }
@@ -243,9 +271,11 @@ function sendAction(type, payload = {}) {
 window.addEventListener('DOMContentLoaded', () => {
   const savedRoom = sessionStorage.getItem('creasebid_room');
   const savedTeam = sessionStorage.getItem('creasebid_team');
-  if (savedRoom && savedTeam && !urlRoom) {
+  const savedToken = sessionStorage.getItem('creasebid_token');
+  if (savedRoom && savedTeam && savedToken && !urlRoom) {
+    state.reconnectToken = savedToken;
     connectWS(() => {
-      sendAction('JOIN_ROOM', { code: savedRoom, teamId: savedTeam });
+      sendAction('JOIN_ROOM', { code: savedRoom, teamId: savedTeam, reconnectToken: savedToken });
     });
   }
 });
@@ -748,6 +778,8 @@ function renderCompareTab() {
     { label: 'Overall Score', a: teamA.analysis.overallScore, b: teamB.analysis.overallScore, max: 100 },
     { label: 'Batting Power', a: teamA.analysis.battingScore, b: teamB.analysis.battingScore, max: 100 },
     { label: 'Bowling Attack', a: teamA.analysis.bowlingScore, b: teamB.analysis.bowlingScore, max: 100 },
+    { label: 'Pace Attack', a: teamA.analysis.paceScore ?? 0, b: teamB.analysis.paceScore ?? 0, max: 100 },
+    { label: 'Spin Attack', a: teamA.analysis.spinScore ?? 0, b: teamB.analysis.spinScore ?? 0, max: 100 },
     { label: 'All-Round Depth', a: teamA.analysis.allRoundScore, b: teamB.analysis.allRoundScore, max: 100 },
     { label: 'Squad Balance', a: teamA.analysis.balanceScore, b: teamB.analysis.balanceScore, max: 100 },
     { label: 'Bench Strength', a: teamA.analysis.benchStrength, b: teamB.analysis.benchStrength, max: 100 },

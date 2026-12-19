@@ -375,7 +375,7 @@ const PLAYERS = [
   }
 ];
 
-function buildAuctionPool(poolSize = 40, options = {}) {
+function getEligiblePlayers(options = {}) {
   const { categoryFilter = 'ALL', roleFilter = 'ALL' } = options;
 
   let filtered = [...PLAYERS];
@@ -391,8 +391,11 @@ function buildAuctionPool(poolSize = 40, options = {}) {
     filtered = filtered.filter(p => p.role === 'BOWL' || p.role === 'AR');
   }
 
-  // Fallback if filter is too narrow
-  if (filtered.length < 12) filtered = [...PLAYERS];
+  return filtered;
+}
+
+function buildAuctionPool(poolSize = 40, options = {}) {
+  const filtered = getEligiblePlayers(options);
 
   const marquee = filtered.filter(p => p.tier === 'Marquee');
   const others = filtered.filter(p => p.tier !== 'Marquee');
@@ -400,9 +403,17 @@ function buildAuctionPool(poolSize = 40, options = {}) {
   const shuffledOthers = [...others].sort(() => Math.random() - 0.5);
   const selected = [...marquee, ...shuffledOthers].slice(0, Math.min(poolSize, filtered.length));
 
+  // Deduplicate by id as an extra safeguard
+  const seen = new Set();
+  const unique = selected.filter(p => {
+    if (seen.has(p.id)) return false;
+    seen.add(p.id);
+    return true;
+  });
+
   // Order by set: Marquee -> BAT -> AR -> WK -> BOWL
   const setOrder = { Marquee: 0, BAT: 1, AR: 2, WK: 3, BOWL: 4 };
-  return selected.sort((a, b) => {
+  return unique.sort((a, b) => {
     const setA = a.tier === 'Marquee' ? 0 : setOrder[a.role];
     const setB = b.tier === 'Marquee' ? 0 : setOrder[b.role];
     if (setA !== setB) return setA - setB;
@@ -410,4 +421,4 @@ function buildAuctionPool(poolSize = 40, options = {}) {
   });
 }
 
-module.exports = { PLAYERS, buildAuctionPool };
+module.exports = { PLAYERS, getEligiblePlayers, buildAuctionPool };

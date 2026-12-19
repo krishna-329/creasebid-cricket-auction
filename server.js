@@ -5,8 +5,17 @@ const { WebSocketServer } = require('ws');
 const { AuctionRoom, FRANCHISE_PRESETS, validateSettings } = require('./engine/auctionRoom');
 
 const PORT = process.env.PORT || 3000;
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
+const ROOM_IDLE_GRACE_MS = Number(process.env.ROOM_IDLE_GRACE_MS) || 30 * 60 * 1000;
 
 const app = express();
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', ALLOWED_ORIGIN);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/api/health', (_req, res) => {
@@ -16,6 +25,19 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/presets', (_req, res) => {
   res.json({ presets: FRANCHISE_PRESETS });
 });
+
+function evictDuplicateSocket(roomCode, teamId, newWs) {
+  for (const [otherWs, otherMeta] of clientMeta.entries()) {
+    if (otherWs !== newWs && otherMeta.roomCode === roomCode && otherMeta.teamId === teamId) {
+      otherMeta.roomCode = null;
+      otherMeta.teamId = null;
+      if (otherWs.readyState === otherWs.OPEN) {
+        send(otherWs, 'ERROR', { message: 'Disconnected: franchise opened in another tab/session.' });
+        otherWs.close(4001, 'Replaced by new session');
+      }
+    }
+  }
+}
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
@@ -98,11 +120,12 @@ wss.on('connection', (ws) => {
           logo: msg.logo,
           isAI: false
         });
+        const reconnectToken = room.issueReconnectToken(teamId);
         rooms.set(code, room);
         meta.roomCode = code;
         meta.teamId = teamId;
 
-        send(ws, 'JOINED_ROOM', { code, teamId, state: room.getPublicState() });
+        send(ws, 'JOINED_ROOM', { code, teamId, reconnectToken, state: room.getPublicState() });
         break;
       }
 
@@ -113,13 +136,21 @@ wss.on('connection', (ws) => {
           return send(ws, 'ERROR', { message: `Room "${code}" not found.` });
         }
 
-        // Reconnect existing team if teamId provided
-        if (msg.teamId && room.teams.has(msg.teamId)) {
+        // Reconnect existing team ONLY with valid cryptographic reconnectToken
+        if (msg.teamId) {
+          if (!room.teams.has(msg.teamId)) {
+            return send(ws, 'ERROR', { message: 'Franchise not found in this room.' });
+          }
+          if (!room.verifyReconnectToken(msg.teamId, msg.reconnectToken)) {
+            return send(ws, 'ERROR', { message: 'Unauthorized: invalid or missing reconnect credentials.' });
+          }
+          evictDuplicateSocket(code, msg.teamId, ws);
           const existing = room.teams.get(msg.teamId);
           existing.connected = true;
+          room.touchActivity();
           meta.roomCode = code;
           meta.teamId = existing.id;
-          send(ws, 'JOINED_ROOM', { code, teamId: existing.id, state: room.getPublicState() });
+          send(ws, 'JOINED_ROOM', { code, teamId: existing.id, reconnectToken: msg.reconnectToken, state: room.getPublicState() });
           room.broadcastState();
           return;
         }
@@ -138,7 +169,6 @@ wss.on('connection', (ws) => {
         }
 
         const teamId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        room.lastActivityAt = now;
         room.addTeam({
           teamId,
           ownerName,
@@ -147,11 +177,12 @@ wss.on('connection', (ws) => {
           logo: msg.logo,
           isAI: false
         });
+        const reconnectToken = room.issueReconnectToken(teamId);
         meta.roomCode = code;
         meta.teamId = teamId;
 
-        room.pushSystemChat(`${msg.ownerName || 'A friend'} joined as ${room.teams.get(teamId).teamName}.`);
-        send(ws, 'JOINED_ROOM', { code, teamId, state: room.getPublicState() });
+        room.pushSystemChat(`${ownerName} joined as ${room.teams.get(teamId).teamName}.`);
+        send(ws, 'JOINED_ROOM', { code, teamId, reconnectToken, state: room.getPublicState() });
         room.broadcastState();
         break;
       }
@@ -271,14 +302,20 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     const meta = clientMeta.get(ws);
+    clientMeta.delete(ws);
     if (meta && meta.roomCode && meta.teamId) {
-      const room = rooms.get(meta.roomCode);
-      if (room && room.teams.has(meta.teamId)) {
-        room.teams.get(meta.teamId).connected = false;
-        room.broadcastState();
+      const stillConnectedElsewhere = [...clientMeta.values()].some(
+        m => m.roomCode === meta.roomCode && m.teamId === meta.teamId
+      );
+      if (!stillConnectedElsewhere) {
+        const room = rooms.get(meta.roomCode);
+        if (room && room.teams.has(meta.teamId)) {
+          room.teams.get(meta.teamId).connected = false;
+          room.touchActivity();
+          room.broadcastState();
+        }
       }
     }
-    clientMeta.delete(ws);
   });
 });
 
@@ -294,10 +331,11 @@ setInterval(() => {
   }
 }, 25000).unref();
 
-// Clean up abandoned rooms every 5 minutes (no connected humans for > 30 minutes)
+// Clean up abandoned rooms every 5 minutes (no connected humans for > ROOM_IDLE_GRACE_MS, never during LIVE or pendingTransition)
 setInterval(() => {
-  const cutoff = Date.now() - 30 * 60 * 1000;
+  const cutoff = Date.now() - ROOM_IDLE_GRACE_MS;
   for (const [code, room] of rooms.entries()) {
+    if (room.status === 'LIVE' || room.pendingTransition) continue;
     const anyHumanConnected = [...room.teams.values()].some(t => !t.isAI && t.connected);
     if (!anyHumanConnected && (room.lastActivityAt || 0) < cutoff) {
       room.clearTimers();

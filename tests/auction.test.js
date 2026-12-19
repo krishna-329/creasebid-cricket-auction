@@ -1,0 +1,268 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const WebSocket = require('ws');
+const { AuctionRoom, validateSettings } = require('../engine/auctionRoom');
+const { PLAYERS, getEligiblePlayers, buildAuctionPool } = require('../data/players');
+
+// ==================== 1. UNIT & DOMAIN TESTS ====================
+
+test('Pool filtering respects filters without silent fallback and deduplicates', () => {
+  const domestic = getEligiblePlayers({ categoryFilter: 'DOMESTIC_ONLY', roleFilter: 'ALL' });
+  assert.ok(domestic.every(p => !p.isOverseas));
+
+  const pool = buildAuctionPool(20, { categoryFilter: 'DOMESTIC_ONLY' });
+  assert.ok(pool.length <= 20);
+  assert.ok(pool.every(p => !p.isOverseas));
+  const ids = new Set(pool.map(p => p.id));
+  assert.equal(ids.size, pool.length);
+
+  // Narrow filter producing < 12 players must fail validation instead of falling back
+  const narrow = validateSettings({ categoryFilter: 'DOMESTIC_ONLY', roleFilter: 'BOWL_AR', minSquad: 11 });
+  // Verify eligible count check matches actual filtered count
+  const eligibleCount = getEligiblePlayers({ categoryFilter: 'DOMESTIC_ONLY', roleFilter: 'BOWL_AR' }).length;
+  if (eligibleCount < 12) {
+    assert.equal(narrow.ok, false);
+  } else {
+    assert.equal(narrow.ok, true);
+  }
+});
+
+test('Auction formats (STANDARD vs MEGA) enforce distinct rules', () => {
+  const mega = validateSettings({ format: 'MEGA', minSquad: 8, maxSquad: 11, poolSize: 24 });
+  assert.equal(mega.ok, true);
+  assert.ok(mega.settings.minSquad >= 12);
+  assert.ok(mega.settings.maxSquad >= 15);
+  assert.ok(mega.settings.poolSize >= 40);
+
+  const std = validateSettings({ format: 'STANDARD', minSquad: 8, maxSquad: 11, poolSize: 24 });
+  assert.equal(std.ok, true);
+  assert.equal(std.settings.minSquad, 8);
+  assert.equal(std.settings.maxSquad, 11);
+  assert.equal(std.settings.poolSize, 24);
+});
+
+test('Financial validation: purse, minSquad reserve, maxSquad, and overseas cap', () => {
+  const room = new AuctionRoom('FIN001', 'Host', 'Team A', {
+    purse: 40, minSquad: 11, maxSquad: 12, maxOverseas: 2, poolSize: 24
+  });
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Rival', teamName: 'Team B' });
+  room.startAuction();
+
+  // 10 remaining mandatory slots * 0.5 = 5 Cr reserve -> maxBid = 35 Cr (out of 40 Cr)
+  assert.equal(room.getMaxBidAllowed(t1), 35);
+  const p = room.lot.player;
+  assert.equal(room.placeBid('t1', 35.5, p.id).ok, false);
+  assert.equal(room.placeBid('t1', 2.0, p.id).ok, true);
+  room.closeCurrentLot();
+  assert.equal(t1.purseRemaining, 38);
+  assert.equal(t1.squad.length, 1);
+
+  // Double close must not double sell
+  room.closeCurrentLot();
+  assert.equal(t1.squad.length, 1);
+  room.clearTimers();
+});
+
+test('Pause and Resume preserves pending SOLD/UNSOLD transition without restarting timer', async () => {
+  const room = new AuctionRoom('PAUS01', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Rival', teamName: 'Team B' });
+  room.startAuction();
+
+  const firstPlayerId = room.lot.player.id;
+  room.placeBid('t1', room.lot.player.basePrice, firstPlayerId);
+  room.closeCurrentLot();
+  assert.equal(room.lot.phase, 'SOLD');
+  assert.equal(room.pendingTransition, true);
+
+  // Pause immediately after SOLD
+  room.togglePause();
+  assert.equal(room.status, 'PAUSED');
+  assert.equal(room.pendingTransition, true);
+
+  // Resume should advance to Lot 2, NOT restart bidding on Lot 1
+  room.togglePause();
+  assert.equal(room.status, 'LIVE');
+  await new Promise(r => setTimeout(r, 950));
+  assert.equal(room.progress?.current ?? room.currentIndex + 1, 2);
+  assert.notEqual(room.lot.player.id, firstPlayerId);
+  room.clearTimers();
+});
+
+test('Unsold round only runs after COMPLETED and preserves sold history', () => {
+  const room = new AuctionRoom('UNSL01', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Rival', teamName: 'Team B' });
+  room.startAuction();
+
+  // Lot 1 sold
+  room.placeBid('t1', room.lot.player.basePrice, room.lot.player.id);
+  room.closeCurrentLot();
+  // Lot 2 unsold
+  room.nextLot();
+  const unsoldPlayer = room.lot.player;
+  room.closeCurrentLot();
+
+  // Cannot start unsold round while LIVE
+  assert.equal(room.startUnsoldRound(), false);
+
+  room.endAuction();
+  assert.equal(room.status, 'COMPLETED');
+  assert.equal(room.soldHistory.length, 1);
+
+  assert.equal(room.startUnsoldRound(), true);
+  assert.equal(room.status, 'LIVE');
+  assert.equal(room.lot.player.id, unsoldPlayer.id);
+  assert.equal(room.soldHistory.length, 1);
+  room.clearTimers();
+});
+
+test('Cricket-aware Best XI and strength calculations include pace, spin, WK, and AR weight', () => {
+  const room = new AuctionRoom('XI0001', 'Host', 'Team A', { purse: 100, maxOverseas: 4, minSquad: 11 });
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  // Pick a realistic 13-player squad from PLAYERS
+  const sample = [
+    PLAYERS.find(p => p.role === 'WK' && !p.isOverseas),
+    ...PLAYERS.filter(p => p.role === 'BAT' && !p.isOverseas).slice(0, 4),
+    ...PLAYERS.filter(p => p.role === 'AR' && !p.isOverseas).slice(0, 2),
+    ...PLAYERS.filter(p => p.role === 'BOWL' && !p.isOverseas).slice(0, 4),
+    ...PLAYERS.filter(p => p.isOverseas).slice(0, 2)
+  ].filter(Boolean);
+
+  t1.squad = sample.map(p => ({ ...p, soldPrice: p.basePrice }));
+  t1.purseRemaining = 80;
+  const state = room.getPublicState();
+  const a = state.teams[0].analysis;
+
+  assert.equal(a.xiCount, 11);
+  assert.equal(a.hasWK, true);
+  assert.ok(a.xiOverseas <= 4);
+  assert.ok(a.paceScore > 0);
+  assert.ok(a.spinScore > 0);
+  assert.ok(a.allRoundScore > 0);
+  assert.ok(a.overallScore > 0);
+  assert.equal(a.benchIds.length, sample.length - 11);
+});
+
+// ==================== 2. SECURITY & 4-CLIENT MULTIPLAYER INTEGRATION ====================
+
+function connectClient(port) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://localhost:${port}`);
+    const queue = [];
+    const waiters = [];
+
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (waiters.length > 0) {
+        const { predicate, res } = waiters[0];
+        if (!predicate || predicate(msg)) {
+          waiters.shift();
+          return res(msg);
+        }
+      }
+      queue.push(msg);
+    });
+
+    ws.nextMsg = (predicate, timeoutMs = 4000) => {
+      const idx = queue.findIndex(m => !predicate || predicate(m));
+      if (idx !== -1) {
+        return Promise.resolve(queue.splice(idx, 1)[0]);
+      }
+      return new Promise((res, rej) => {
+        const timer = setTimeout(() => rej(new Error('Timed out waiting for WS message')), timeoutMs);
+        waiters.push({
+          predicate,
+          res: (m) => { clearTimeout(timer); res(m); }
+        });
+      });
+    };
+
+    ws.on('open', () => resolve(ws));
+    ws.on('error', reject);
+  });
+}
+
+test('Security & 4-client multiplayer: token auth, host auth, simultaneous bids, and reconnect', async () => {
+  const PORT = 3094;
+  const srv = spawn('node', ['server.js'], { env: { ...process.env, PORT: String(PORT) } });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Server start timeout')), 5000);
+    srv.stdout.on('data', (d) => {
+      if (d.toString().includes(String(PORT))) { clearTimeout(t); resolve(); }
+    });
+  });
+
+  try {
+    const c1 = await connectClient(PORT);
+    const c2 = await connectClient(PORT);
+    const c3 = await connectClient(PORT);
+    const c4 = await connectClient(PORT);
+
+    // 1. Host creates room
+    c1.send(JSON.stringify({ type: 'CREATE_ROOM', ownerName: 'Aarav', teamName: 'Mumbai Mavericks' }));
+    const joined1 = await c1.nextMsg(m => m.type === 'JOINED_ROOM');
+    const { code, teamId: t1, reconnectToken: tok1 } = joined1;
+    assert.ok(tok1 && tok1.length >= 32);
+
+    // Verify reconnectToken is NEVER leaked in public ROOM_STATE
+    const stateStr = JSON.stringify(joined1.state);
+    assert.equal(stateStr.includes(tok1), false);
+
+    // 2. Friends 2, 3, 4 join
+    c2.send(JSON.stringify({ type: 'JOIN_ROOM', code, ownerName: 'Riya', teamName: 'Delhi Dynamos' }));
+    const joined2 = await c2.nextMsg(m => m.type === 'JOINED_ROOM');
+    const { teamId: t2, reconnectToken: tok2 } = joined2;
+
+    c3.send(JSON.stringify({ type: 'JOIN_ROOM', code, ownerName: 'Kabir', teamName: 'Chennai Challengers' }));
+    await c3.nextMsg(m => m.type === 'JOINED_ROOM');
+
+    c4.send(JSON.stringify({ type: 'JOIN_ROOM', code, ownerName: 'Zara', teamName: 'Bengaluru Blasters' }));
+    await c4.nextMsg(m => m.type === 'JOINED_ROOM');
+
+    // 3. Security: attacker tries to reconnect as host using only teamId or bad token
+    const attacker = await connectClient(PORT);
+    attacker.send(JSON.stringify({ type: 'JOIN_ROOM', code, teamId: t1 }));
+    const errNoTok = await attacker.nextMsg(m => m.type === 'ERROR');
+    assert.match(errNoTok.message, /Unauthorized/i);
+
+    attacker.send(JSON.stringify({ type: 'JOIN_ROOM', code, teamId: t1, reconnectToken: 'wrong_token_1234567890' }));
+    const errBadTok = await attacker.nextMsg(m => m.type === 'ERROR');
+    assert.match(errBadTok.message, /Unauthorized/i);
+    attacker.close();
+
+    // 4. Security: non-host c2 tries START_AUCTION (should be ignored)
+    c2.send(JSON.stringify({ type: 'START_AUCTION' }));
+    await new Promise(r => setTimeout(r, 150));
+
+    // 5. Host starts auction
+    c1.send(JSON.stringify({ type: 'START_AUCTION' }));
+    const liveStateMsg = await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.status === 'LIVE');
+    const lot = liveStateMsg.state.lot;
+
+    // 6. Simultaneous bids from c2 and c3 at exact same price -> only 1 succeeds
+    c2.send(JSON.stringify({ type: 'PLACE_BID', amount: lot.nextBidAmount, playerId: lot.player.id }));
+    c3.send(JSON.stringify({ type: 'PLACE_BID', amount: lot.nextBidAmount, playerId: lot.player.id }));
+
+    const errSimul = await c3.nextMsg(m => m.type === 'ERROR');
+    assert.match(errSimul.message, /Bid too low|highest bid/i);
+
+    // 7. c2 disconnects and reconnects with valid token -> succeeds & restores state
+    c2.close();
+    const c2Re = await connectClient(PORT);
+    c2Re.send(JSON.stringify({ type: 'JOIN_ROOM', code, teamId: t2, reconnectToken: tok2 }));
+    const reJoined2 = await c2Re.nextMsg(m => m.type === 'JOINED_ROOM');
+    assert.equal(reJoined2.teamId, t2);
+    assert.equal(reJoined2.state.lot.highestBidderId, t2);
+
+    // 8. Host hammers & ends auction
+    c1.send(JSON.stringify({ type: 'FORCE_HAMMER' }));
+    await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.phase === 'SOLD');
+
+    c1.close(); c2Re.close(); c3.close(); c4.close();
+  } finally {
+    srv.kill('SIGKILL');
+  }
+});

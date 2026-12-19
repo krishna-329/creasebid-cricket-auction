@@ -662,5 +662,21 @@ input:focus, select:focus { border-color: var(--primary); }
   .stats-grid { grid-template-columns: repeat(3, 1fr); }
   .squad-roles-grid { grid-template-columns: 1fr; }
   .bid-controls { grid-template-columns: 1fr 1fr; }
-  .metric-row { grid-template-columns: 45px 1fr 100px 1fr 45px; }
+  .metric-row {
+    grid-template-columns: 1fr 1fr;
+    grid-template-areas:
+      "label label"
+      "valA valB"
+      "barA barB";
+    gap: 6px 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+  }
+  .metric-label { grid-area: label; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .metric-val.left { grid-area: valA; text-align: left; }
+  .metric-val:not(.left) { grid-area: valB; text-align: right; }
+  .bar-track.left { grid-area: barA; }
+  .bar-track:not(.left) { grid-area: barB; }
 }

@@ -1,4 +1,5 @@
-const { buildAuctionPool } = require('../data/players');
+const crypto = require('crypto');
+const { getEligiblePlayers, buildAuctionPool } = require('../data/players');
 
 const FRANCHISE_PRESETS = [
   { name: 'Mumbai Mavericks', short: 'MM', color: '#0066FF', accent: '#60A5FA' },
@@ -42,37 +43,62 @@ function getNextBidAmount(currentBid, basePrice, hasBidder, incrementMode = 'STA
 }
 
 function validateSettings(raw = {}) {
+  const format = ['STANDARD', 'MEGA'].includes(raw.format) ? raw.format : 'STANDARD';
   const purse = Math.min(200, Math.max(40, Number(raw.purse) || 100));
-  const maxSquad = Math.min(25, Math.max(11, Math.floor(Number(raw.maxSquad) || 15)));
-  const minSquad = Math.min(maxSquad, Math.max(6, Math.floor(Number(raw.minSquad) || 11)));
+  let maxSquad = Math.min(25, Math.max(11, Math.floor(Number(raw.maxSquad) || 15)));
+  let minSquad = Math.min(maxSquad, Math.max(6, Math.floor(Number(raw.minSquad) || 11)));
   const maxOverseas = Math.min(maxSquad, Math.max(2, Math.floor(Number(raw.maxOverseas) || 4)));
   const bidTimerSeconds = Math.min(30, Math.max(8, Math.floor(Number(raw.bidTimerSeconds) || 15)));
-  const poolSize = Math.min(60, Math.max(15, Math.floor(Number(raw.poolSize) || 40)));
+  let poolSize = Math.min(60, Math.max(15, Math.floor(Number(raw.poolSize) || 40)));
   const incrementMode = ['STANDARD', 'FAST', 'HIGH'].includes(raw.incrementMode) ? raw.incrementMode : 'STANDARD';
-  const format = ['STANDARD', 'MEGA'].includes(raw.format) ? raw.format : 'STANDARD';
   const categoryFilter = ['ALL', 'ELITE', 'DOMESTIC_ONLY'].includes(raw.categoryFilter) ? raw.categoryFilter : 'ALL';
   const roleFilter = ['ALL', 'BAT_AR', 'BOWL_AR'].includes(raw.roleFilter) ? raw.roleFilter : 'ALL';
+
+  // Format-specific rules: Mega Auction enforces deeper squads (>=12 min, >=15 max, >=40 pool)
+  if (format === 'MEGA') {
+    maxSquad = Math.max(15, maxSquad);
+    minSquad = Math.min(maxSquad, Math.max(12, minSquad));
+    poolSize = Math.max(40, poolSize);
+  }
 
   // Ensure purse can cover minSquad * 0.5 Cr base reserve
   if (purse < minSquad * 0.5) {
     return { ok: false, reason: `Purse (₹${purse} Cr) is too low for min squad of ${minSquad} players.` };
   }
 
+  const eligible = getEligiblePlayers({ categoryFilter, roleFilter });
+  const minRequiredPool = Math.max(12, minSquad);
+  if (eligible.length < minRequiredPool) {
+    return {
+      ok: false,
+      reason: `Selected filters only match ${eligible.length} eligible players (need at least ${minRequiredPool}). Expand category or role filters.`
+    };
+  }
+
   return {
     ok: true,
+    eligibleCount: eligible.length,
     settings: {
       purse,
       maxSquad,
       minSquad,
       maxOverseas,
       bidTimerSeconds,
-      poolSize,
+      poolSize: Math.min(poolSize, eligible.length),
       incrementMode,
       format,
       categoryFilter,
       roleFilter
     }
   };
+}
+
+function isPaceBowler(player) {
+  return /fast|medium|sling/i.test(player.bowlingStyle || '');
+}
+
+function isSpinBowler(player) {
+  return /spin|break|orth|chinaman|googly/i.test(player.bowlingStyle || '');
 }
 
 function computeTeamAnalysis(team, settings) {
@@ -91,71 +117,102 @@ function computeTeamAnalysis(team, settings) {
     }
   }
 
-  // Pick Best XI respecting maxOverseas and preferring at least 1 WK
+  // Cricket-aware Best XI selection (exactly up to 11, respecting maxOverseas)
   const sorted = [...squad].sort((a, b) => b.rating - a.rating);
   const bestXI = [];
+  const pickedIds = new Set();
   let xiOverseas = 0;
 
-  // First try to include top WK
-  const bestWK = sorted.find(p => p.role === 'WK' && (!p.isOverseas || xiOverseas < settings.maxOverseas));
-  if (bestWK) {
-    bestXI.push(bestWK);
-    if (bestWK.isOverseas) xiOverseas++;
-  }
+  const tryPick = (predicate) => {
+    const candidate = sorted.find(p =>
+      !pickedIds.has(p.id) &&
+      (!p.isOverseas || xiOverseas < settings.maxOverseas) &&
+      predicate(p)
+    );
+    if (!candidate) return false;
+    bestXI.push(candidate);
+    pickedIds.add(candidate.id);
+    if (candidate.isOverseas) xiOverseas++;
+    return true;
+  };
 
-  for (const p of sorted) {
-    if (bestXI.length >= 11) break;
-    if (bestXI.some(x => x.id === p.id)) continue;
-    if (p.isOverseas && xiOverseas >= settings.maxOverseas) continue;
-    bestXI.push(p);
-    if (p.isOverseas) xiOverseas++;
+  // 1. At least 1 Wicketkeeper
+  tryPick(p => p.role === 'WK');
+  // 2. At least 3 Batsmen
+  for (let i = 0; i < 3; i++) tryPick(p => p.role === 'BAT');
+  // 3. At least 2 All-Rounders
+  for (let i = 0; i < 2; i++) tryPick(p => p.role === 'AR');
+  // 4. Pace + Spin coverage among Bowlers (at least 1 pace, 1 spin, then 3rd bowler)
+  tryPick(p => p.role === 'BOWL' && isPaceBowler(p));
+  tryPick(p => p.role === 'BOWL' && isSpinBowler(p));
+  tryPick(p => p.role === 'BOWL');
+  // 5. Fill remaining slots up to 11 with highest-rated eligible players
+  while (bestXI.length < 11) {
+    if (!tryPick(() => true)) break;
   }
 
   const xiAvgRating = bestXI.length
     ? bestXI.reduce((sum, p) => sum + p.rating, 0) / bestXI.length
     : 0;
 
-  // Batting, Bowling, All-Rounder, Balance sub-scores (0 - 100)
   const batters = bestXI.filter(p => p.role === 'BAT' || p.role === 'WK' || p.role === 'AR');
   const bowlers = bestXI.filter(p => p.role === 'BOWL' || p.role === 'AR');
+  const paceBowlers = bowlers.filter(isPaceBowler);
+  const spinBowlers = bowlers.filter(isSpinBowler);
   const allRounders = bestXI.filter(p => p.role === 'AR');
 
   const avgOf = (arr) => arr.length ? arr.reduce((s, p) => s + p.rating, 0) / arr.length : 0;
 
   const battingScore = Math.min(100, Math.round(
-    (avgOf(batters) * 0.75) + (Math.min(batters.length, 6) / 6) * 25
+    (avgOf(batters) * 0.72) + (Math.min(batters.length, 6) / 6) * 28
   ));
   const bowlingScore = Math.min(100, Math.round(
-    (avgOf(bowlers) * 0.75) + (Math.min(bowlers.length, 5) / 5) * 25
+    (avgOf(bowlers) * 0.72) + (Math.min(bowlers.length, 5) / 5) * 28
+  ));
+  const paceScore = Math.min(100, Math.round(
+    (avgOf(paceBowlers) * 0.7) + (Math.min(paceBowlers.length, 3) / 3) * 30
+  ));
+  const spinScore = Math.min(100, Math.round(
+    (avgOf(spinBowlers) * 0.7) + (Math.min(spinBowlers.length, 2) / 2) * 30
   ));
   const allRoundScore = Math.min(100, Math.round(
     (avgOf(allRounders) * 0.65) + (Math.min(allRounders.length, 3) / 3) * 35
   ));
+  const hasWK = roleCounts.WK >= 1;
+  const wkScore = hasWK ? Math.round(avgOf(bestXI.filter(p => p.role === 'WK'))) : 0;
+  const overseasBalanceScore = overseasCount <= settings.maxOverseas
+    ? (xiOverseas >= Math.min(2, settings.maxOverseas) ? 100 : 80)
+    : 50;
 
-  // Balance score checks: 1+ WK, 3+ BAT, 3+ BOWL, 2+ AR, 11+ squad size
+  // Balance score checks: WK, 3+ BAT, 3+ BOWL, 2+ AR, pace+spin, minSquad
   let balancePts = 0;
-  if (roleCounts.WK >= 1) balancePts += 20;
-  if (roleCounts.BAT >= 3) balancePts += 20;
-  if (roleCounts.BOWL >= 3) balancePts += 20;
-  if (roleCounts.AR >= 2) balancePts += 20;
-  if (squad.length >= Math.min(11, settings.minSquad)) balancePts += 20;
-  else balancePts += Math.round((squad.length / Math.max(1, settings.minSquad)) * 20);
+  if (hasWK) balancePts += 20;
+  if (roleCounts.BAT >= 3) balancePts += 18;
+  if (roleCounts.BOWL >= 3) balancePts += 18;
+  if (roleCounts.AR >= 2) balancePts += 16;
+  if (paceBowlers.length >= 1 && spinBowlers.length >= 1) balancePts += 12;
+  if (squad.length >= Math.min(11, settings.minSquad)) balancePts += 16;
+  else balancePts += Math.round((squad.length / Math.max(1, settings.minSquad)) * 16);
 
   const overallScore = squad.length === 0
     ? 0
-    : Math.round(xiAvgRating * 0.55 + (battingScore + bowlingScore + balancePts) / 3 * 0.45);
+    : Math.round(
+        xiAvgRating * 0.45 +
+        battingScore * 0.18 +
+        bowlingScore * 0.18 +
+        allRoundScore * 0.10 +
+        balancePts * 0.09
+      );
 
   const purseSpent = roundCr(settings.purse - team.purseRemaining);
-  const bench = squad.filter(p => !bestXI.some(x => x.id === p.id));
+  const bench = squad.filter(p => !pickedIds.has(p.id));
   const benchStrength = bench.length
     ? roundCr(bench.reduce((s, p) => s + p.rating, 0) / bench.length)
     : 0;
   const budgetEfficiency = purseSpent > 0
     ? roundCr((overallScore / purseSpent) * 10)
     : 0;
-  const hasWK = roleCounts.WK >= 1;
 
-  // Determine strongest department and real squad weaknesses
   let strongestDept = 'None yet';
   if (squad.length > 0) {
     const depts = [
@@ -171,6 +228,8 @@ function computeTeamAnalysis(team, settings) {
     if (!hasWK) weaknesses.push('No Wicketkeeper');
     if (roleCounts.BAT < 3) weaknesses.push('Thin Batting (<3)');
     if (roleCounts.BOWL < 3) weaknesses.push('Thin Bowling (<3)');
+    if (paceBowlers.length === 0) weaknesses.push('No Pace Bowler');
+    if (spinBowlers.length === 0) weaknesses.push('No Spin Bowler');
     if (roleCounts.AR < 2) weaknesses.push('Low All-Round Depth');
     if (squad.length < settings.minSquad) weaknesses.push(`Needs ${settings.minSquad - squad.length} more for Min Squad`);
     if (squad.length >= 11 && bench.length === 0) weaknesses.push('No Bench Depth');
@@ -179,7 +238,9 @@ function computeTeamAnalysis(team, settings) {
   return {
     roleCounts,
     overseasCount,
+    xiOverseas,
     hasWK,
+    wkScore,
     xiCount: bestXI.length,
     avgRating: squad.length ? roundCr(totalRating / squad.length) : 0,
     xiAvgRating: roundCr(xiAvgRating),
@@ -187,7 +248,10 @@ function computeTeamAnalysis(team, settings) {
     budgetEfficiency,
     battingScore,
     bowlingScore,
+    paceScore,
+    spinScore,
     allRoundScore,
+    overseasBalanceScore,
     balanceScore: balancePts,
     overallScore,
     purseSpent,
@@ -208,11 +272,15 @@ class AuctionRoom {
 
     this.status = 'LOBBY'; // LOBBY | LIVE | PAUSED | COMPLETED
     this.teams = new Map(); // teamId -> team object
+    this.teamSecrets = new Map(); // private teamId -> sha256(reconnectToken), never serialized
     this.pool = [];
     this.currentIndex = -1;
     this.unsoldQueue = [];
     this.soldHistory = [];
     this.chatMessages = [];
+    this.isUnsoldRound = false;
+    this.pendingTransition = false;
+    this.lastActivityAt = Date.now();
 
     // Live lot state
     this.lot = null; // { player, currentBid, highestBidderId, bidHistory, timeLeft, phase: 'BIDDING'|'GOING_ONCE'|'GOING_TWICE'|'SOLD'|'UNSOLD' }
@@ -221,6 +289,32 @@ class AuctionRoom {
     this.nextLotTimeout = null;
 
     this.hostTeamId = null;
+  }
+
+  touchActivity() {
+    this.lastActivityAt = Date.now();
+  }
+
+  issueReconnectToken(teamId) {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    this.teamSecrets.set(teamId, hash);
+    return rawToken;
+  }
+
+  verifyReconnectToken(teamId, rawToken) {
+    if (!teamId || typeof rawToken !== 'string' || rawToken.length < 16) return false;
+    const storedHash = this.teamSecrets.get(teamId);
+    if (!storedHash) return false;
+    const providedHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const a = Buffer.from(storedHash, 'hex');
+    const b = Buffer.from(providedHash, 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  revokeReconnectToken(teamId) {
+    this.teamSecrets.delete(teamId);
   }
 
   addTeam({ teamId, ownerName, teamName, color, logo = '', isAI = false, aiPersonality = null }) {
@@ -250,6 +344,7 @@ class AuctionRoom {
     };
 
     this.teams.set(teamId, team);
+    this.touchActivity();
     if (!this.hostTeamId && !isAI) {
       this.hostTeamId = teamId;
     }
@@ -286,6 +381,8 @@ class AuctionRoom {
   removeTeam(teamId) {
     if (this.status !== 'LOBBY') return false;
     if (teamId === this.hostTeamId) return false;
+    this.revokeReconnectToken(teamId);
+    this.touchActivity();
     return this.teams.delete(teamId);
   }
 
@@ -335,6 +432,8 @@ class AuctionRoom {
 
   nextLot() {
     this.clearTimers();
+    this.pendingTransition = false;
+    this.touchActivity();
     this.currentIndex++;
 
     if (this.currentIndex >= this.pool.length) {
@@ -419,6 +518,7 @@ class AuctionRoom {
 
     // Clear passed status if a new bid comes in? Keep passed optional, actually allow re-entry on new bid
     this.lot.passedTeamIds = [];
+    this.touchActivity();
 
     this.scheduleAIBid();
     this.broadcastState();
@@ -523,10 +623,13 @@ class AuctionRoom {
       this.pushSystemChat(`${player.name} goes UNSOLD.`);
     }
 
+    this.lot.phase = this.lot.highestBidderId ? 'SOLD' : 'UNSOLD';
+    this.pendingTransition = true;
+    this.touchActivity();
     this.broadcastState();
 
     this.nextLotTimeout = setTimeout(() => {
-      if (this.status === 'LIVE') {
+      if (this.status === 'LIVE' && this.pendingTransition) {
         this.nextLot();
       }
     }, 3000);
@@ -546,28 +649,63 @@ class AuctionRoom {
   }
 
   togglePause() {
+    this.touchActivity();
     if (this.status === 'LIVE') {
       this.status = 'PAUSED';
+      // Preserve pendingTransition if paused immediately after SOLD/UNSOLD
+      const wasPending = this.pendingTransition || (this.lot && ['SOLD', 'UNSOLD'].includes(this.lot.phase));
       this.clearTimers();
+      this.pendingTransition = Boolean(wasPending);
       this.pushSystemChat('Host paused the auction.');
       this.broadcastState();
     } else if (this.status === 'PAUSED') {
       this.status = 'LIVE';
       this.pushSystemChat('Host resumed the auction.');
-      this.startLotTimer();
-      this.scheduleAIBid();
-      this.broadcastState();
+      if (this.pendingTransition || (this.lot && ['SOLD', 'UNSOLD'].includes(this.lot.phase))) {
+        this.pendingTransition = true;
+        this.broadcastState();
+        this.nextLotTimeout = setTimeout(() => {
+          if (this.status === 'LIVE' && this.pendingTransition) {
+            this.nextLot();
+          }
+        }, 800);
+      } else {
+        this.startLotTimer();
+        this.scheduleAIBid();
+        this.broadcastState();
+      }
     }
   }
 
   startUnsoldRound() {
+    if (this.status !== 'COMPLETED') return false;
     if (this.unsoldQueue.length === 0) return false;
-    if (!['COMPLETED', 'LIVE'].includes(this.status)) return false;
+
+    const alreadyBoughtIds = new Set();
+    for (const t of this.teams.values()) {
+      for (const p of t.squad) alreadyBoughtIds.add(p.id);
+    }
+
+    const seen = new Set();
+    const eligibleUnsold = this.unsoldQueue.filter(p => {
+      if (alreadyBoughtIds.has(p.id) || seen.has(p.id)) return false;
+      seen.add(p.id);
+      return true;
+    });
+
+    if (eligibleUnsold.length === 0) {
+      this.unsoldQueue = [];
+      return false;
+    }
+
     this.clearTimers();
-    this.pool = [...this.unsoldQueue];
+    this.pendingTransition = false;
+    this.isUnsoldRound = true;
+    this.pool = eligibleUnsold;
     this.unsoldQueue = [];
     this.currentIndex = -1;
     this.status = 'LIVE';
+    this.touchActivity();
     this.pushSystemChat(`Accelerated Unsold Round started with ${this.pool.length} players!`);
     this.nextLot();
     return true;
@@ -575,8 +713,10 @@ class AuctionRoom {
 
   endAuction() {
     this.clearTimers();
+    this.pendingTransition = false;
     this.status = 'COMPLETED';
     this.lot = null;
+    this.touchActivity();
     this.pushSystemChat('Auction completed! Compare your squads and Best XI.');
     this.broadcastState();
   }
