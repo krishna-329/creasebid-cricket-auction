@@ -290,6 +290,24 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'LEAVE_ROOM': {
+        const room = rooms.get(meta.roomCode);
+        if (room && meta.teamId) {
+          if (room.teams.has(meta.teamId)) {
+            room.teams.get(meta.teamId).connected = false;
+          }
+          if (room.status === 'COMPLETED') {
+            room.revokeReconnectToken(meta.teamId);
+          }
+          room.touchActivity();
+          room.broadcastState();
+        }
+        meta.roomCode = null;
+        meta.teamId = null;
+        send(ws, 'LEFT_ROOM');
+        break;
+      }
+
       case 'PING': {
         send(ws, 'PONG');
         break;

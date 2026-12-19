@@ -261,8 +261,49 @@ test('Security & 4-client multiplayer: token auth, host auth, simultaneous bids,
     c1.send(JSON.stringify({ type: 'FORCE_HAMMER' }));
     await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.lot?.phase === 'SOLD');
 
+    c1.send(JSON.stringify({ type: 'END_AUCTION' }));
+    await c1.nextMsg(m => m.type === 'ROOM_STATE' && m.state.status === 'COMPLETED');
+
+    // 9. Host and participant leave completed room (Back to Home)
+    c1.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
+    await c1.nextMsg(m => m.type === 'LEFT_ROOM');
+
+    c2Re.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
+    await c2Re.nextMsg(m => m.type === 'LEFT_ROOM');
+
+    // Old credentials must be rejected on completed room after leaving
+    c2Re.send(JSON.stringify({ type: 'JOIN_ROOM', code, teamId: t2, reconnectToken: tok2 }));
+    const errAfterLeave = await c2Re.nextMsg(m => m.type === 'ERROR');
+    assert.match(errAfterLeave.message, /Unauthorized/i);
+
+    // 10. Host & participant immediately create/join a fresh new room with new code & token
+    c1.send(JSON.stringify({ type: 'CREATE_ROOM', ownerName: 'Aarav', teamName: 'Mumbai Mavericks' }));
+    const newRoomJoined = await c1.nextMsg(m => m.type === 'JOINED_ROOM');
+    assert.notEqual(newRoomJoined.code, code);
+    assert.notEqual(newRoomJoined.reconnectToken, tok1);
+
+    c2Re.send(JSON.stringify({ type: 'JOIN_ROOM', code: newRoomJoined.code, ownerName: 'Riya', teamName: 'Delhi Dynamos' }));
+    const newGuestJoined = await c2Re.nextMsg(m => m.type === 'JOINED_ROOM');
+    assert.equal(newGuestJoined.code, newRoomJoined.code);
+
     c1.close(); c2Re.close(); c3.close(); c4.close();
   } finally {
     srv.kill('SIGKILL');
   }
+});
+
+test('AI rivals have distinct personalities and place valid bids within purse/squad limits', async () => {
+  const room = new AuctionRoom('AI0001', 'Host', 'Team A', { purse: 100, poolSize: 24 });
+  room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  const ai1 = room.addAITeam();
+  const ai2 = room.addAITeam();
+  assert.notEqual(ai1.aiPersonality.id, ai2.aiPersonality.id);
+
+  room.startAuction();
+  // Wait up to 2.7s for AI to place an opening bid
+  await new Promise(r => setTimeout(r, 2700));
+  assert.ok(room.lot.highestBidderId === ai1.id || room.lot.highestBidderId === ai2.id, 'AI should place a bid');
+  const bidder = room.teams.get(room.lot.highestBidderId);
+  assert.ok(room.lot.currentBid <= room.getMaxBidAllowed(bidder));
+  room.clearTimers();
 });

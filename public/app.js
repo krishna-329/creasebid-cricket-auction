@@ -145,6 +145,8 @@ function getWebSocketUrl() {
   return `${proto}//${location.host}`;
 }
 
+let isLeavingRoom = false;
+
 function clearSavedSession() {
   sessionStorage.removeItem('creasebid_room');
   sessionStorage.removeItem('creasebid_team');
@@ -153,6 +155,52 @@ function clearSavedSession() {
   state.teamId = null;
   state.reconnectToken = null;
   state.room = null;
+  state.lastLotPlayerId = null;
+  state.lastHighestBidderId = null;
+  state.activeTab = 'live';
+  lastCompareSelectKey = '';
+  Object.keys(lastChatKeys).forEach(k => delete lastChatKeys[k]);
+}
+
+function resetUIToHome() {
+  clearInterval(pingInterval);
+  clearTimeout(reconnectTimer);
+  reconnectAttempts = 0;
+
+  if (state.ws) {
+    const oldWs = state.ws;
+    state.ws = null;
+    oldWs.onopen = null;
+    oldWs.onmessage = null;
+    oldWs.onclose = null;
+    oldWs.onerror = null;
+    if (oldWs.readyState === WebSocket.OPEN || oldWs.readyState === WebSocket.CONNECTING) {
+      oldWs.close(1000, 'Left room');
+    }
+  }
+
+  clearSavedSession();
+
+  // Reset active tab UI back to live for next room
+  document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === 'live'));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-live'));
+
+  showView('view-home');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  isLeavingRoom = false;
+}
+
+function leaveRoomAndGoHome() {
+  if (isLeavingRoom) return;
+  isLeavingRoom = true;
+  if (state.ws && state.ws.readyState === WebSocket.OPEN && state.roomCode) {
+    state.ws.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
+    setTimeout(() => {
+      if (isLeavingRoom) resetUIToHome();
+    }, 300);
+  } else {
+    resetUIToHome();
+  }
 }
 
 function connectWS(onOpenCallback) {
@@ -182,6 +230,11 @@ function connectWS(onOpenCallback) {
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
     if (msg.type === 'PONG') return;
+
+    if (msg.type === 'LEFT_ROOM') {
+      resetUIToHome();
+      return;
+    }
 
     if (msg.type === 'ERROR') {
       showToast(msg.message, true);
@@ -361,6 +414,9 @@ document.getElementById('btn-end').addEventListener('click', () => {
 document.getElementById('btn-unsold-round')?.addEventListener('click', () => sendAction('START_UNSOLD_ROUND'));
 document.getElementById('btn-lobby-claim-host')?.addEventListener('click', () => sendAction('CLAIM_HOST'));
 document.getElementById('btn-arena-claim-host')?.addEventListener('click', () => sendAction('CLAIM_HOST'));
+document.getElementById('btn-nav-home')?.addEventListener('click', leaveRoomAndGoHome);
+document.getElementById('btn-back-home-empty')?.addEventListener('click', leaveRoomAndGoHome);
+document.getElementById('btn-back-home-compare')?.addEventListener('click', leaveRoomAndGoHome);
 
 document.getElementById('btn-bid-custom')?.addEventListener('click', () => {
   const lot = state.room?.lot;
@@ -497,6 +553,10 @@ function renderArenaHeader(room) {
   document.getElementById('host-arena-controls').style.display = isHost ? 'flex' : 'none';
   const arenaClaimBtn = document.getElementById('btn-arena-claim-host');
   if (arenaClaimBtn) arenaClaimBtn.style.display = hostOffline ? 'inline-flex' : 'none';
+  const navHomeBtn = document.getElementById('btn-nav-home');
+  if (navHomeBtn) navHomeBtn.style.display = room.status === 'COMPLETED' ? 'inline-flex' : 'none';
+  const compareHomeBtn = document.getElementById('btn-back-home-compare');
+  if (compareHomeBtn) compareHomeBtn.style.display = room.status === 'COMPLETED' ? 'inline-flex' : 'none';
   document.getElementById('btn-pause').textContent = room.status === 'PAUSED' ? 'Resume' : 'Pause';
 
   const lotClosed = !room.lot || ['SOLD', 'UNSOLD'].includes(room.lot.phase);
