@@ -198,8 +198,8 @@
                 </label>
                 <label>Format
                   <select id="setting-format">
-                    <option value="STANDARD" selected>Standard</option>
-                    <option value="MEGA">Mega Auction</option>
+                    <option value="STANDARD" selected>Standard (Flexible)</option>
+                    <option value="MEGA">Mega (Min 12 • 40+ Pool)</option>
                   </select>
                 </label>
               </div>
@@ -340,6 +340,7 @@
         <div class="nav-brand">CREASE<span>BID</span></div>
         <div class="nav-room-pill">Room: <strong id="arena-room-code">...</strong></div>
         <div class="nav-progress-pill" id="arena-progress">Connecting...</div>
+        <div class="pill pill-accent" id="ws-status-pill">Connected</div>
       </div>
 
       <nav class="nav-tabs">
@@ -413,6 +414,7 @@
             </div>
 
             <div class="stats-grid" id="lot-stats"></div>
+            <div class="muted" style="font-size:0.72rem;margin-top:8px;text-align:right;">Stats: Curated T20 Career Snapshot</div>
           </div>
 
           <div class="card glass-card bidding-console" id="bidding-console">
@@ -480,6 +482,7 @@
 
     <!-- TAB 3: COMPARE TEAMS -->
     <main id="tab-compare" class="tab-panel compare-layout">
+      <div id="results-winner-banner" class="card glass-card" style="display:none;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.08);"></div>
       <div class="card glass-card">
         <div class="panel-header">
           <h2>Franchise Power Rankings</h2>

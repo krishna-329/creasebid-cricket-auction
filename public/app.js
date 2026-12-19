@@ -218,6 +218,11 @@ function connectWS(onOpenCallback) {
 
   ws.onopen = () => {
     reconnectAttempts = 0;
+    const statusPill = document.getElementById('ws-status-pill');
+    if (statusPill) {
+      statusPill.textContent = 'Connected';
+      statusPill.className = 'pill pill-accent';
+    }
     clearInterval(pingInterval);
     pingInterval = setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -290,6 +295,11 @@ function connectWS(onOpenCallback) {
   ws.onclose = (ev) => {
     clearInterval(pingInterval);
     if (ev.code === 4001) return; // Replaced by another tab
+    const statusPill = document.getElementById('ws-status-pill');
+    if (statusPill) {
+      statusPill.textContent = 'Reconnecting...';
+      statusPill.className = 'pill weakness-pill';
+    }
     if (state.roomCode && state.teamId && state.reconnectToken) {
       if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
         showToast('Unable to reconnect after multiple attempts. Please refresh.', true);
@@ -741,11 +751,12 @@ function renderSquadTab(room) {
       <h2>${escapeHtml(myTeam.teamName)}</h2>
       <p class="muted small">Owner: ${escapeHtml(myTeam.ownerName)} • Best XI players marked with ★</p>
     </div>
-    <div style="display:flex;gap:18px;flex-wrap:wrap;">
+    <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;">
       <div><span class="muted small">Purse Left</span><br><strong>${formatCr(myTeam.purseRemaining)}</strong></div>
       <div><span class="muted small">Squad</span><br><strong>${myTeam.squad.length} / ${room.settings.maxSquad}</strong></div>
       <div><span class="muted small">Overseas</span><br><strong>${a.overseasCount} / ${room.settings.maxOverseas}</strong></div>
       <div><span class="muted small">Team OVR</span><br><strong style="color:#6ee7b7">${a.overallScore}</strong></div>
+      <button type="button" class="btn btn-outline btn-sm" onclick="downloadTeamPoster('${myTeam.id}')">Download Poster</button>
     </div>
   `;
 
@@ -787,6 +798,30 @@ function renderCompareTab() {
 
   // Power Rankings
   const ranked = [...room.teams].sort((a, b) => b.analysis.overallScore - a.analysis.overallScore);
+  const winnerBanner = document.getElementById('results-winner-banner');
+  if (winnerBanner) {
+    const champ = ranked[0];
+    if (room.status === 'COMPLETED' && champ) {
+      winnerBanner.style.display = 'flex';
+      winnerBanner.style.justifyContent = 'space-between';
+      winnerBanner.style.alignItems = 'center';
+      winnerBanner.style.flexWrap = 'wrap';
+      winnerBanner.style.gap = '12px';
+      winnerBanner.innerHTML = `
+        <div style="display:flex;align-items:center;gap:14px;">
+          <div class="team-crest" style="width:46px;height:46px;font-size:1.2rem;background:${champ.color}">${champ.logo ? escapeHtml(champ.logo) : escapeHtml(champ.short)}</div>
+          <div>
+            <span class="pill pill-gold">AUCTION CHAMPION</span>
+            <h2 style="margin-top:4px;">${escapeHtml(champ.teamName)} (${escapeHtml(champ.ownerName)})</h2>
+            <p class="muted small">Overall Score: ${champ.analysis.overallScore} • XI Avg: ${champ.analysis.xiAvgRating} • Strongest: ${escapeHtml(champ.analysis.strongestDept)}</p>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="downloadTeamPoster('${champ.id}')">Download Champion Poster</button>
+      `;
+    } else {
+      winnerBanner.style.display = 'none';
+    }
+  }
   document.getElementById('power-rankings-list').innerHTML = ranked.map((t, idx) => `
     <div class="ranking-card">
       <div class="ranking-top">
@@ -924,3 +959,69 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+window.downloadTeamPoster = (teamId) => {
+  const room = state.room;
+  const team = room?.teams.find(t => t.id === teamId);
+  if (!team) return;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 800;
+  canvas.height = 540;
+  const ctx = canvas.getContext('2d');
+
+  // Background
+  ctx.fillStyle = '#070b13';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Accent top bar
+  ctx.fillStyle = team.color || '#10b981';
+  ctx.fillRect(0, 0, canvas.width, 10);
+
+  // Header
+  ctx.fillStyle = '#10b981';
+  ctx.font = 'bold 16px Inter, sans-serif';
+  ctx.fillText('CREASEBID • OFFICIAL SQUAD POSTER', 36, 46);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 34px Inter, sans-serif';
+  ctx.fillText(team.teamName, 36, 90);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '18px Inter, sans-serif';
+  ctx.fillText(`Owner: ${team.ownerName}   •   Overall Score: ${team.analysis.overallScore}   •   Purse Left: ${formatCr(team.purseRemaining)}`, 36, 122);
+
+  // Best XI List
+  const xi = team.squad.filter(p => team.analysis.bestXIIds.includes(p.id));
+  ctx.fillStyle = '#fcd34d';
+  ctx.font = 'bold 16px Inter, sans-serif';
+  ctx.fillText(`BEST XI (${xi.length}/11) — XI Avg OVR ${team.analysis.xiAvgRating}`, 36, 168);
+
+  ctx.font = '16px Inter, sans-serif';
+  xi.forEach((p, idx) => {
+    const col = idx < 6 ? 0 : 1;
+    const row = idx < 6 ? idx : idx - 6;
+    const x = 36 + col * 380;
+    const y = 205 + row * 44;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(x, y - 24, 355, 34);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(`${idx + 1}. ${p.name} (${p.role})`, x + 12, y - 2);
+    ctx.fillStyle = '#6ee7b7';
+    ctx.fillText(`${formatCr(p.soldPrice)}`, x + 260, y - 2);
+  });
+
+  // Footer
+  ctx.fillStyle = '#64748b';
+  ctx.font = '14px Inter, sans-serif';
+  const topBuyTxt = team.analysis.topBuy ? `Top Buy: ${team.analysis.topBuy.name} (${formatCr(team.analysis.topBuy.soldPrice)})` : '';
+  ctx.fillText(`Room ${room.code}   •   ${topBuyTxt}`, 36, 505);
+
+  const link = document.createElement('a');
+  link.download = `${team.short.toLowerCase()}-creasebid-poster.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+  showToast('Team poster downloaded!');
+};

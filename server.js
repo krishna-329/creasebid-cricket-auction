@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const http = require('http');
 const path = require('path');
 const express = require('express');
@@ -51,7 +52,7 @@ function generateRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
   for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+    code += chars[crypto.randomInt(0, chars.length)];
   }
   return rooms.has(code) ? generateRoomCode() : code;
 }
@@ -111,7 +112,7 @@ wss.on('connection', (ws) => {
         const code = generateRoomCode();
         const room = new AuctionRoom(code, ownerName, teamName, check.settings, broadcastRoomState);
         room.lastActivityAt = now;
-        const teamId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const teamId = `t_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
         room.addTeam({
           teamId,
           ownerName,
@@ -168,7 +169,7 @@ wss.on('connection', (ws) => {
           return send(ws, 'ERROR', { message: 'Owner name and franchise name are required.' });
         }
 
-        const teamId = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const teamId = `t_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
         room.addTeam({
           teamId,
           ownerName,
