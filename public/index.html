@@ -308,7 +308,9 @@
               <button id="btn-start-auction" class="btn btn-primary btn-sm">Start Auction</button>
             </div>
           </div>
-          <div id="lobby-teams-list" class="teams-lobby-grid"></div>
+          <div id="lobby-teams-list" class="teams-lobby-grid">
+            <div class="muted small">Waiting for franchises to join...</div>
+          </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;">
             <p class="muted small" id="guest-waiting-msg" style="display:none;">
               Waiting for the host to start the auction...
@@ -336,8 +338,8 @@
     <header class="top-nav">
       <div class="nav-left">
         <div class="nav-brand">CREASE<span>BID</span></div>
-        <div class="nav-room-pill">Room: <strong id="arena-room-code">------</strong></div>
-        <div class="nav-progress-pill" id="arena-progress">Lot 0 / 0</div>
+        <div class="nav-room-pill">Room: <strong id="arena-room-code">...</strong></div>
+        <div class="nav-progress-pill" id="arena-progress">Connecting...</div>
       </div>
 
       <nav class="nav-tabs">
@@ -355,6 +357,7 @@
         <div id="host-arena-controls" class="host-controls" style="display:none;">
           <button id="btn-pause" class="btn btn-outline btn-xs">Pause</button>
           <button id="btn-hammer" class="btn btn-outline btn-xs">Hammer</button>
+          <button id="btn-next-lot" class="btn btn-outline btn-xs" disabled>Next</button>
           <button id="btn-end" class="btn btn-danger btn-xs">End</button>
         </div>
         <button id="btn-arena-claim-host" class="btn btn-outline btn-xs" style="display:none;">Claim Host</button>
@@ -381,58 +384,62 @@
           </div>
         </div>
 
-        <div id="lot-active-stage" class="lot-stage">
+        <div id="lot-active-stage" class="lot-stage" style="display:none;">
           <div class="card glass-card player-spotlight">
             <div class="spotlight-top">
               <div class="spotlight-badges">
-                <span class="pill" id="lot-tier">Marquee</span>
-                <span class="pill role-pill" id="lot-role">BAT</span>
+                <span class="pill" id="lot-tier"></span>
+                <span class="pill role-pill" id="lot-role"></span>
                 <span class="pill pill-gold" id="lot-overseas" style="display:none;">OVERSEAS</span>
               </div>
               <div class="ovr-badge">
                 <span class="ovr-label">OVR</span>
-                <span class="ovr-num" id="lot-rating">95</span>
+                <span class="ovr-num" id="lot-rating"></span>
               </div>
             </div>
 
             <div class="player-identity">
-              <div class="player-avatar" id="lot-avatar">VK</div>
+              <div class="player-avatar" id="lot-avatar"></div>
               <div>
-                <h1 id="lot-name">Player Name</h1>
-                <p class="muted" id="lot-meta">IND • RHB • Right-arm Medium</p>
+                <h1 id="lot-name"></h1>
+                <p class="muted" id="lot-meta"></p>
               </div>
               <div class="base-price-box">
                 <span class="muted small">BASE PRICE</span>
-                <strong id="lot-base">₹2.00 Cr</strong>
+                <strong id="lot-base"></strong>
               </div>
             </div>
 
             <div class="stats-grid" id="lot-stats"></div>
           </div>
 
-          <div class="card glass-card bidding-console">
+          <div class="card glass-card bidding-console" id="bidding-console">
             <div class="bid-status-row">
               <div class="current-bid-box">
                 <span class="muted small" id="bid-label">CURRENT BID</span>
-                <div class="current-bid-amount" id="lot-current-bid">₹2.00 Cr</div>
-                <div class="highest-bidder" id="lot-highest-bidder">Opening Bid</div>
+                <div class="current-bid-amount" id="lot-current-bid"></div>
+                <div class="highest-bidder" id="lot-highest-bidder"></div>
               </div>
 
               <div class="timer-box">
                 <div class="timer-ring" id="timer-ring">
-                  <span id="lot-timer">15</span>
+                  <span id="lot-timer"></span>
                 </div>
-                <div class="lot-phase-badge" id="lot-phase">OPEN</div>
+                <div class="lot-phase-badge" id="lot-phase"></div>
               </div>
             </div>
 
             <div class="bid-controls">
               <button id="btn-bid-next" class="btn btn-primary btn-bid-main">
-                BID ₹2.00 Cr
+                Place Bid
               </button>
               <button id="btn-bid-x2" class="btn btn-outline">+2x</button>
               <button id="btn-bid-x5" class="btn btn-outline">+5x</button>
               <button id="btn-pass" class="btn btn-ghost">Pass</button>
+            </div>
+            <div class="custom-bid-row">
+              <input type="number" id="custom-bid-input" step="0.25" min="0.5" placeholder="Custom bid (₹ Cr)" />
+              <button type="button" id="btn-bid-custom" class="btn btn-outline btn-sm">Bid Custom</button>
             </div>
             <div class="bid-footer-info">
               <span id="my-max-bid-info" class="muted small">Max allowed bid: ₹100 Cr</span>

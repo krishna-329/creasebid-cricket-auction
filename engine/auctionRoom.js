@@ -155,6 +155,27 @@ function computeTeamAnalysis(team, settings) {
     : 0;
   const hasWK = roleCounts.WK >= 1;
 
+  // Determine strongest department and real squad weaknesses
+  let strongestDept = 'None yet';
+  if (squad.length > 0) {
+    const depts = [
+      { name: 'Batting', score: battingScore },
+      { name: 'Bowling', score: bowlingScore },
+      { name: 'All-Rounders', score: allRoundScore }
+    ].sort((a, b) => b.score - a.score);
+    strongestDept = depts[0].name;
+  }
+
+  const weaknesses = [];
+  if (squad.length > 0) {
+    if (!hasWK) weaknesses.push('No Wicketkeeper');
+    if (roleCounts.BAT < 3) weaknesses.push('Thin Batting (<3)');
+    if (roleCounts.BOWL < 3) weaknesses.push('Thin Bowling (<3)');
+    if (roleCounts.AR < 2) weaknesses.push('Low All-Round Depth');
+    if (squad.length < settings.minSquad) weaknesses.push(`Needs ${settings.minSquad - squad.length} more for Min Squad`);
+    if (squad.length >= 11 && bench.length === 0) weaknesses.push('No Bench Depth');
+  }
+
   return {
     roleCounts,
     overseasCount,
@@ -171,7 +192,10 @@ function computeTeamAnalysis(team, settings) {
     overallScore,
     purseSpent,
     topBuy,
-    bestXIIds: bestXI.map(p => p.id)
+    strongestDept,
+    weaknesses,
+    bestXIIds: bestXI.map(p => p.id),
+    benchIds: bench.map(p => p.id)
   };
 }
 
@@ -512,6 +536,13 @@ class AuctionRoom {
     if (this.status !== 'LIVE' || !this.lot) return;
     if (['SOLD', 'UNSOLD'].includes(this.lot.phase)) return;
     this.closeCurrentLot();
+  }
+
+  advanceFromClosedLot() {
+    if (this.status !== 'LIVE' || !this.lot) return false;
+    if (!['SOLD', 'UNSOLD'].includes(this.lot.phase)) return false;
+    this.nextLot();
+    return true;
   }
 
   togglePause() {

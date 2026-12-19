@@ -295,10 +295,28 @@ document.getElementById('btn-go-compare').addEventListener('click', () => {
 
 document.getElementById('btn-pause').addEventListener('click', () => sendAction('TOGGLE_PAUSE'));
 document.getElementById('btn-hammer').addEventListener('click', () => sendAction('FORCE_HAMMER'));
-document.getElementById('btn-end').addEventListener('click', () => sendAction('END_AUCTION'));
+document.getElementById('btn-next-lot')?.addEventListener('click', () => sendAction('NEXT_LOT'));
+document.getElementById('btn-end').addEventListener('click', () => {
+  if (confirm('Are you sure you want to end the auction for all franchises?')) {
+    sendAction('END_AUCTION');
+  }
+});
 document.getElementById('btn-unsold-round')?.addEventListener('click', () => sendAction('START_UNSOLD_ROUND'));
 document.getElementById('btn-lobby-claim-host')?.addEventListener('click', () => sendAction('CLAIM_HOST'));
 document.getElementById('btn-arena-claim-host')?.addEventListener('click', () => sendAction('CLAIM_HOST'));
+
+document.getElementById('btn-bid-custom')?.addEventListener('click', () => {
+  const lot = state.room?.lot;
+  const input = document.getElementById('custom-bid-input');
+  if (!lot || !input) return;
+  const val = Number(input.value);
+  if (!Number.isFinite(val) || val < lot.nextBidAmount) {
+    showToast(`Minimum bid is ${formatCr(lot.nextBidAmount)}`, true);
+    return;
+  }
+  sendAction('PLACE_BID', { amount: Math.round(val * 100) / 100, playerId: lot.player.id });
+  input.value = '';
+});
 
 document.getElementById('btn-bid-next').addEventListener('click', () => {
   const lot = state.room?.lot;
@@ -423,6 +441,12 @@ function renderArenaHeader(room) {
   const arenaClaimBtn = document.getElementById('btn-arena-claim-host');
   if (arenaClaimBtn) arenaClaimBtn.style.display = hostOffline ? 'inline-flex' : 'none';
   document.getElementById('btn-pause').textContent = room.status === 'PAUSED' ? 'Resume' : 'Pause';
+
+  const lotClosed = !room.lot || ['SOLD', 'UNSOLD'].includes(room.lot.phase);
+  const hammerBtn = document.getElementById('btn-hammer');
+  const nextLotBtn = document.getElementById('btn-next-lot');
+  if (hammerBtn) hammerBtn.disabled = room.status !== 'LIVE' || lotClosed;
+  if (nextLotBtn) nextLotBtn.disabled = room.status !== 'LIVE' || !room.lot || !lotClosed;
 }
 
 function renderLiveTab(room) {
@@ -498,7 +522,21 @@ function renderLiveTab(room) {
       </div>
     `).join('');
 
-    document.getElementById('lot-current-bid').textContent = formatCr(lot.currentBid);
+    const bidAmountEl = document.getElementById('lot-current-bid');
+    const nextBidText = formatCr(lot.currentBid);
+    if (bidAmountEl.textContent !== nextBidText) {
+      bidAmountEl.textContent = nextBidText;
+      bidAmountEl.classList.remove('bid-flash');
+      void bidAmountEl.offsetWidth;
+      bidAmountEl.classList.add('bid-flash');
+    }
+
+    const consoleEl = document.getElementById('bidding-console');
+    if (consoleEl) {
+      consoleEl.classList.toggle('is-sold', lot.phase === 'SOLD');
+      consoleEl.classList.toggle('is-unsold', lot.phase === 'UNSOLD');
+    }
+
     const leader = room.teams.find(t => t.id === lot.highestBidderId);
     const isSold = lot.phase === 'SOLD';
     document.getElementById('bid-label').textContent = isSold
@@ -548,6 +586,14 @@ function renderLiveTab(room) {
     btnX2.disabled = closed || isLeader || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 2 : p.basePrice + lot.increment);
     btnX5.disabled = closed || isLeader || maxBid < (lot.highestBidderId ? lot.currentBid + lot.increment * 5 : p.basePrice + lot.increment * 4);
     btnPass.disabled = closed || isLeader;
+    const customBtn = document.getElementById('btn-bid-custom');
+    const customInput = document.getElementById('custom-bid-input');
+    if (customBtn) customBtn.disabled = closed || isLeader || !canAffordNext;
+    if (customInput) {
+      customInput.disabled = closed || isLeader || !canAffordNext;
+      customInput.min = lot.nextBidAmount;
+      customInput.max = maxBid;
+    }
 
     document.getElementById('my-max-bid-info').textContent = myTeam
       ? `Max allowed bid: ${formatCr(myTeam.maxBidAllowed)} • Squad: ${myTeam.squad.length}/${room.settings.maxSquad}`
@@ -562,7 +608,7 @@ function renderLiveTab(room) {
           <strong>${formatCr(b.amount)}</strong>
         </div>
       `).join('')
-      : '<div class="muted small">Waiting for opening bid...</div>';
+      : '<div class="muted small">No bids placed yet for this player.</div>';
   }
 
   renderChat('arena-chat-messages', room.chatMessages);
@@ -643,6 +689,10 @@ function renderCompareTab() {
       <div class="muted small" style="margin-top:4px;">
         XI Avg ${t.analysis.xiAvgRating} • WK ${t.analysis.hasWK ? '✓' : '✗'} • OS ${t.analysis.overseasCount}/${room.settings.maxOverseas} • Left ${formatCr(t.purseRemaining)}
       </div>
+      <div class="dept-tags">
+        <span class="pill pill-accent">Strongest: ${escapeHtml(t.analysis.strongestDept)}</span>
+        ${t.analysis.weaknesses.slice(0, 2).map(w => `<span class="pill weakness-pill">${escapeHtml(w)}</span>`).join('')}
+      </div>
     </div>
   `).join('');
 
@@ -671,11 +721,13 @@ function renderCompareTab() {
     { label: 'All-Round Depth', a: teamA.analysis.allRoundScore, b: teamB.analysis.allRoundScore, max: 100 },
     { label: 'Squad Balance', a: teamA.analysis.balanceScore, b: teamB.analysis.balanceScore, max: 100 },
     { label: 'Bench Strength', a: teamA.analysis.benchStrength, b: teamB.analysis.benchStrength, max: 100 },
+    { label: 'Budget Efficiency', a: teamA.analysis.budgetEfficiency, b: teamB.analysis.budgetEfficiency, max: 30 },
     { label: 'Purse Spent (Cr)', a: teamA.analysis.purseSpent, b: teamB.analysis.purseSpent, max: room.settings.purse }
   ];
 
   const renderXI = (team) => {
     const xi = team.squad.filter(p => team.analysis.bestXIIds.includes(p.id));
+    const bench = team.squad.filter(p => (team.analysis.benchIds || []).includes(p.id));
     return `
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -688,8 +740,21 @@ function renderCompareTab() {
               <span><strong>${escapeHtml(p.name)}</strong> <span class="pill" style="margin-left:6px;">${p.role}</span></span>
               <span>OVR ${p.rating} • ${formatCr(p.soldPrice)}</span>
             </div>
-          `).join('') : '<div class="muted small">No players drafted yet.</div>'}
+          `).join('') : '<div class="muted small">Your squad is waiting to be built.</div>'}
         </div>
+        ${bench.length ? `
+          <div style="margin-top:14px;">
+            <span class="muted small"><strong>Bench / Alternative (${bench.length})</strong></span>
+            <div class="xi-list">
+              ${bench.map(p => `
+                <div class="squad-player-card" style="opacity:0.85;">
+                  <span>${escapeHtml(p.name)} <span class="pill" style="margin-left:6px;">${p.role}</span></span>
+                  <span>OVR ${p.rating} • ${formatCr(p.soldPrice)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
       </div>
     `;
   };

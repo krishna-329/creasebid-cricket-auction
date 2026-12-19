@@ -207,6 +207,13 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'NEXT_LOT': {
+        const room = rooms.get(meta.roomCode);
+        if (!room || room.hostTeamId !== meta.teamId) return;
+        room.advanceFromClosedLot();
+        break;
+      }
+
       case 'TOGGLE_PAUSE': {
         const room = rooms.get(meta.roomCode);
         if (!room || room.hostTeamId !== meta.teamId) return;

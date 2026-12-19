@@ -20,7 +20,7 @@
   padding: 0;
 }
 
-html { scroll-behavior: smooth; }
+html { scroll-behavior: smooth; overflow-x: hidden; }
 
 body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
@@ -516,7 +516,28 @@ input:focus, select:focus { border-color: var(--primary); }
 
 .bid-controls { display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px; }
 .btn-bid-main { font-size: 1.08rem; padding: 14px 20px; font-weight: 700; }
-.bid-footer-info { display: flex; justify-content: space-between; margin-top: 10px; }
+.custom-bid-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.custom-bid-row input { flex: 1; padding: 8px 12px; font-size: 0.88rem; }
+.bidding-console.is-sold {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.08);
+}
+.bidding-console.is-unsold {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(239, 68, 68, 0.07);
+}
+.bid-flash { animation: bidFlash 0.35s ease; }
+@keyframes bidFlash {
+  0% { transform: scale(1.06); color: #fcd34d; }
+  100% { transform: scale(1); }
+}
+.dept-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.weakness-pill { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.25); }
+.bid-footer-info { display: flex; justify-content: space-between; margin-top: 10px; flex-wrap: wrap; gap: 6px; }
 
 /* Right Panel */
 .right-panel { display: flex; flex-direction: column; gap: 16px; }
