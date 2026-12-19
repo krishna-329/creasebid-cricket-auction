@@ -138,14 +138,17 @@ const MAX_RECONNECT_ATTEMPTS = 8;
 const lastChatKeys = {};
 let lastCompareSelectKey = '';
 
+let runtimeWsUrl = null;
+
 function getWebSocketUrl() {
-  const wsOverride = urlParams.get('ws') || window.__CREASEBID_WS_URL__;
+  const wsOverride = urlParams.get('ws') || window.__CREASEBID_WS_URL__ || runtimeWsUrl;
   if (wsOverride) return wsOverride;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${location.host}`;
 }
 
 let isLeavingRoom = false;
+let leaveAckTimer = null;
 
 function clearSavedSession() {
   sessionStorage.removeItem('creasebid_room');
@@ -165,6 +168,8 @@ function clearSavedSession() {
 function resetUIToHome() {
   clearInterval(pingInterval);
   clearTimeout(reconnectTimer);
+  clearTimeout(leaveAckTimer);
+  leaveAckTimer = null;
   reconnectAttempts = 0;
 
   if (state.ws) {
@@ -195,9 +200,10 @@ function leaveRoomAndGoHome() {
   isLeavingRoom = true;
   if (state.ws && state.ws.readyState === WebSocket.OPEN && state.roomCode) {
     state.ws.send(JSON.stringify({ type: 'LEAVE_ROOM' }));
-    setTimeout(() => {
+    clearTimeout(leaveAckTimer);
+    leaveAckTimer = setTimeout(() => {
       if (isLeavingRoom) resetUIToHome();
-    }, 300);
+    }, 1500);
   } else {
     resetUIToHome();
   }
@@ -330,8 +336,20 @@ function sendAction(type, payload = {}) {
   state.ws.send(JSON.stringify({ type, ...payload }));
 }
 
-// Auto-reconnect on refresh if session exists
-window.addEventListener('DOMContentLoaded', () => {
+// Auto-reconnect on refresh if session exists & load runtime /api/config
+window.addEventListener('DOMContentLoaded', async () => {
+  if (!urlParams.get('ws') && !window.__CREASEBID_WS_URL__) {
+    try {
+      const res = await fetch('/api/config');
+      if (res.ok) {
+        const cfg = await res.json();
+        if (cfg.wsUrl) runtimeWsUrl = cfg.wsUrl;
+      }
+    } catch {
+      // Same-origin fallback applies if /api/config is unavailable
+    }
+  }
+
   const savedRoom = sessionStorage.getItem('creasebid_room');
   const savedTeam = sessionStorage.getItem('creasebid_team');
   const savedToken = sessionStorage.getItem('creasebid_token');
@@ -380,8 +398,11 @@ document.getElementById('join-form').addEventListener('submit', (e) => {
 
 // ==================== LOBBY CONTROLS ====================
 document.getElementById('btn-copy-invite').addEventListener('click', () => {
-  const url = `${location.origin}/?room=${state.roomCode}`;
-  navigator.clipboard?.writeText(url);
+  const wsParam = urlParams.get('ws') || runtimeWsUrl;
+  const inviteUrl = new URL(location.origin);
+  inviteUrl.searchParams.set('room', state.roomCode);
+  if (wsParam) inviteUrl.searchParams.set('ws', wsParam);
+  navigator.clipboard?.writeText(inviteUrl.toString());
   showToast('Invite link copied to clipboard!');
 });
 

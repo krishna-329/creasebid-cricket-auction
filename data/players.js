@@ -413,12 +413,19 @@ function buildAuctionPool(poolSize = 40, options = {}) {
 
   // Order by set: Marquee -> BAT -> AR -> WK -> BOWL
   const setOrder = { Marquee: 0, BAT: 1, AR: 2, WK: 3, BOWL: 4 };
-  return unique.sort((a, b) => {
-    const setA = a.tier === 'Marquee' ? 0 : setOrder[a.role];
-    const setB = b.tier === 'Marquee' ? 0 : setOrder[b.role];
-    if (setA !== setB) return setA - setB;
-    return b.rating - a.rating;
-  });
+  return unique
+    .sort((a, b) => {
+      const setA = a.tier === 'Marquee' ? 0 : setOrder[a.role];
+      const setB = b.tier === 'Marquee' ? 0 : setOrder[b.role];
+      if (setA !== setB) return setA - setB;
+      return b.rating - a.rating;
+    })
+    .map(p => ({
+      imageUrl: null,
+      source: 'Curated T20 Career Snapshot',
+      lastUpdated: '2026-04-01',
+      ...p
+    }));
 }
 
 module.exports = { PLAYERS, getEligiblePlayers, buildAuctionPool };

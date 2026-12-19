@@ -259,7 +259,30 @@ function computeTeamAnalysis(team, settings) {
     strongestDept,
     weaknesses,
     bestXIIds: bestXI.map(p => p.id),
-    benchIds: bench.map(p => p.id)
+    benchIds: bench.map(p => p.id),
+    // Explicitly separated scorecards: Best XI vs Full Squad
+    bestXI: {
+      count: bestXI.length,
+      avgRating: roundCr(xiAvgRating),
+      battingScore,
+      bowlingScore,
+      paceScore,
+      spinScore,
+      allRoundScore,
+      wkScore,
+      overseasCount: xiOverseas
+    },
+    fullSquad: {
+      count: squad.length,
+      avgRating: squad.length ? roundCr(totalRating / squad.length) : 0,
+      benchCount: bench.length,
+      benchStrength,
+      roleCounts,
+      overseasCount,
+      overseasBalanceScore,
+      budgetEfficiency,
+      purseSpent
+    }
   };
 }
 
@@ -390,7 +413,34 @@ class AuctionRoom {
     const slotsLeft = this.settings.maxSquad - team.squad.length;
     if (slotsLeft <= 0) return 0;
     const minSlotsNeededAfterThis = Math.max(0, (this.settings.minSquad - 1) - team.squad.length);
-    const reserve = minSlotsNeededAfterThis * 0.5; // reserve ₹0.5 Cr per mandatory remaining slot
+    if (minSlotsNeededAfterThis === 0) return Math.max(0, roundCr(team.purseRemaining));
+
+    // Calculate reserve from cheapest eligible remaining players in pool (respecting overseas limit)
+    const currentIsOverseas = Boolean(this.lot?.player?.isOverseas);
+    const currentOS = team.squad.filter(p => p.isOverseas).length + (currentIsOverseas ? 1 : 0);
+    let osSlotsLeft = Math.max(0, this.settings.maxOverseas - currentOS);
+
+    const remainingPool = this.pool
+      .slice(Math.max(0, this.currentIndex + 1))
+      .sort((a, b) => a.basePrice - b.basePrice);
+
+    let reserve = 0;
+    let counted = 0;
+    for (const p of remainingPool) {
+      if (counted >= minSlotsNeededAfterThis) break;
+      if (p.isOverseas) {
+        if (osSlotsLeft <= 0) continue;
+        osSlotsLeft--;
+      }
+      reserve += p.basePrice;
+      counted++;
+    }
+
+    // Fallback for any remaining mandatory slots if pool is smaller than minSlotsNeededAfterThis
+    if (counted < minSlotsNeededAfterThis) {
+      reserve += (minSlotsNeededAfterThis - counted) * 0.5;
+    }
+
     return Math.max(0, roundCr(team.purseRemaining - reserve));
   }
 

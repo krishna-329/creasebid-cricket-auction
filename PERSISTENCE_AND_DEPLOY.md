@@ -16,5 +16,11 @@ Currently, `server.js` stores active `AuctionRoom` instances in an in-memory `Ma
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | HTTP & WebSocket server port |
-| `ALLOWED_ORIGIN` | `*` | CORS `Access-Control-Allow-Origin` header |
+| `NODE_ENV` | `development` | Enables strict production WebSocket origin checks when `production` |
+| `FRONTEND_URL` | `https://creasebid-cricket-auction.vercel.app` | Primary allowed frontend origin for WebSocket connections |
+| `ALLOWED_ORIGIN` | `*` | HTTP CORS `Access-Control-Allow-Origin` header |
+| `WS_ALLOWED_ORIGINS` | `""` | Optional comma-separated extra allowed WebSocket origins |
+| `WEBSOCKET_URL` | `null` | Explicit `wss://` backend URL returned by `/api/config` for split Vercel+Render deployments |
+| `MAX_CONN_PER_MIN` | `60` | IP-level WebSocket connection rate limit per minute |
+| `MAX_FAILED_JOINS_PER_MIN` | `12` | IP-level failed `JOIN_ROOM` rate limit per minute (prevents room-code guessing) |
 | `ROOM_IDLE_GRACE_MS` | `1800000` (30 min) | Idle grace period before inactive non-LIVE rooms are cleaned up |

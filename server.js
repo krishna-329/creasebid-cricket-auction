@@ -6,8 +6,33 @@ const { WebSocketServer } = require('ws');
 const { AuctionRoom, FRANCHISE_PRESETS, validateSettings } = require('./engine/auctionRoom');
 
 const PORT = process.env.PORT || 3000;
+const NODE_ENV = process.env.NODE_ENV || 'development';
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
+const FRONTEND_URL = process.env.FRONTEND_URL || 'https://creasebid-cricket-auction.vercel.app';
+const WEBSOCKET_URL = process.env.WEBSOCKET_URL || null;
 const ROOM_IDLE_GRACE_MS = Number(process.env.ROOM_IDLE_GRACE_MS) || 30 * 60 * 1000;
+
+const EXTRA_WS_ORIGINS = (process.env.WS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
+function isAllowedWsOrigin(origin) {
+  if (!origin) {
+    // Allow non-browser clients (e.g., automated tests/CLI) in non-production
+    return NODE_ENV !== 'production' || process.env.ALLOW_NO_ORIGIN === 'true';
+  }
+  const allowedSet = new Set([
+    'https://creasebid-cricket-auction.vercel.app',
+    ...(FRONTEND_URL ? [FRONTEND_URL] : []),
+    ...EXTRA_WS_ORIGINS
+  ]);
+  if (allowedSet.has(origin)) return true;
+  if (NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    return true;
+  }
+  return false;
+}
 
 const app = express();
 app.use((req, res, next) => {
@@ -27,6 +52,10 @@ app.get('/api/presets', (_req, res) => {
   res.json({ presets: FRANCHISE_PRESETS });
 });
 
+app.get('/api/config', (_req, res) => {
+  res.json({ wsUrl: WEBSOCKET_URL, frontendUrl: FRONTEND_URL, nodeEnv: NODE_ENV });
+});
+
 function evictDuplicateSocket(roomCode, teamId, newWs) {
   for (const [otherWs, otherMeta] of clientMeta.entries()) {
     if (otherWs !== newWs && otherMeta.roomCode === roomCode && otherMeta.teamId === teamId) {
@@ -40,8 +69,46 @@ function evictDuplicateSocket(roomCode, teamId, newWs) {
   }
 }
 
+// IP-level rate limiters (connection attempts & failed room joins)
+const ipConnAttempts = new Map(); // ip -> number[]
+const ipFailedJoins = new Map(); // ip -> number[]
+const MAX_CONN_PER_MIN = Number(process.env.MAX_CONN_PER_MIN) || 60;
+const MAX_FAILED_JOINS_PER_MIN = Number(process.env.MAX_FAILED_JOINS_PER_MIN) || 12;
+
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function recordAndCheckRate(map, key, limit, windowMs = 60000) {
+  const now = Date.now();
+  const list = (map.get(key) || []).filter(ts => now - ts < windowMs);
+  if (list.length >= limit) {
+    map.set(key, list);
+    return false;
+  }
+  list.push(now);
+  map.set(key, list);
+  return true;
+}
+
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({
+  server,
+  maxPayload: 16 * 1024, // 16 KB max frame size
+  verifyClient: (info, done) => {
+    const origin = info.origin || info.req.headers.origin;
+    if (!isAllowedWsOrigin(origin)) {
+      return done(false, 403, 'Forbidden WebSocket origin');
+    }
+    const ip = getClientIp(info.req);
+    if (!recordAndCheckRate(ipConnAttempts, ip, MAX_CONN_PER_MIN)) {
+      return done(false, 429, 'Too many WebSocket connections');
+    }
+    return done(true);
+  }
+});
 
 // roomCode -> AuctionRoom
 const rooms = new Map();
@@ -72,12 +139,13 @@ function broadcastRoomState(room) {
   }
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('error', () => {});
 
-  clientMeta.set(ws, { roomCode: null, teamId: null, msgTimestamps: [], lastChatAt: 0 });
+  const clientIp = getClientIp(req);
+  clientMeta.set(ws, { roomCode: null, teamId: null, ip: clientIp, msgTimestamps: [], lastChatAt: 0 });
 
   ws.on('message', (raw) => {
     const meta = clientMeta.get(ws);
@@ -96,6 +164,10 @@ wss.on('connection', (ws) => {
       msg = JSON.parse(raw.toString());
     } catch {
       return send(ws, 'ERROR', { message: 'Invalid JSON payload' });
+    }
+
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string' || msg.type.length > 32) {
+      return send(ws, 'ERROR', { message: 'Malformed message schema' });
     }
 
     switch (msg.type) {
@@ -131,18 +203,26 @@ wss.on('connection', (ws) => {
       }
 
       case 'JOIN_ROOM': {
+        const failedList = (ipFailedJoins.get(meta.ip) || []).filter(ts => now - ts < 60000);
+        if (failedList.length >= MAX_FAILED_JOINS_PER_MIN) {
+          return send(ws, 'ERROR', { message: 'Too many failed room join attempts. Please wait a minute.' });
+        }
+
         const code = String(msg.code || '').trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) {
+          recordAndCheckRate(ipFailedJoins, meta.ip, MAX_FAILED_JOINS_PER_MIN);
           return send(ws, 'ERROR', { message: `Room "${code}" not found.` });
         }
 
         // Reconnect existing team ONLY with valid cryptographic reconnectToken
         if (msg.teamId) {
           if (!room.teams.has(msg.teamId)) {
+            recordAndCheckRate(ipFailedJoins, meta.ip, MAX_FAILED_JOINS_PER_MIN);
             return send(ws, 'ERROR', { message: 'Franchise not found in this room.' });
           }
           if (!room.verifyReconnectToken(msg.teamId, msg.reconnectToken)) {
+            recordAndCheckRate(ipFailedJoins, meta.ip, MAX_FAILED_JOINS_PER_MIN);
             return send(ws, 'ERROR', { message: 'Unauthorized: invalid or missing reconnect credentials.' });
           }
           evictDuplicateSocket(code, msg.teamId, ws);

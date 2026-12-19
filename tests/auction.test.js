@@ -50,10 +50,11 @@ test('Financial validation: purse, minSquad reserve, maxSquad, and overseas cap'
   room.addTeam({ teamId: 't2', ownerName: 'Rival', teamName: 'Team B' });
   room.startAuction();
 
-  // 10 remaining mandatory slots * 0.5 = 5 Cr reserve -> maxBid = 35 Cr (out of 40 Cr)
-  assert.equal(room.getMaxBidAllowed(t1), 35);
+  // Reserve is dynamically computed from cheapest eligible remaining players in pool
+  const maxBid = room.getMaxBidAllowed(t1);
+  assert.ok(maxBid <= 35 && maxBid >= 20, `Expected dynamic maxBid in [20, 35], got ${maxBid}`);
   const p = room.lot.player;
-  assert.equal(room.placeBid('t1', 35.5, p.id).ok, false);
+  assert.equal(room.placeBid('t1', maxBid + 0.5, p.id).ok, false);
   assert.equal(room.placeBid('t1', 2.0, p.id).ok, true);
   room.closeCurrentLot();
   assert.equal(t1.purseRemaining, 38);
@@ -306,4 +307,76 @@ test('AI rivals have distinct personalities and place valid bids within purse/sq
   const bidder = room.teams.get(room.lot.highestBidderId);
   assert.ok(room.lot.currentBid <= room.getMaxBidAllowed(bidder));
   room.clearTimers();
+});
+
+test('Dynamic max-bid reserve accounts for cheapest eligible remaining pool prices & separated Best XI vs Full Squad', () => {
+  const room = new AuctionRoom('DYN001', 'Host', 'Team A', {
+    purse: 40, minSquad: 11, maxSquad: 15, maxOverseas: 4, categoryFilter: 'ELITE', poolSize: 24
+  });
+  const t1 = room.addTeam({ teamId: 't1', ownerName: 'Host', teamName: 'Team A' });
+  room.addTeam({ teamId: 't2', ownerName: 'Rival', teamName: 'Team B' });
+  room.startAuction();
+
+  // In ELITE pool, all players have basePrice >= 1.0 Cr, so 10 mandatory slots must reserve >= 10 Cr (maxBid <= 30 Cr)
+  const maxBid = room.getMaxBidAllowed(t1);
+  assert.ok(maxBid <= 30, `Expected maxBid <= 30 for ELITE pool, got ${maxBid}`);
+
+  // Verify separated Best XI vs Full Squad analytics structure
+  const sample = PLAYERS.slice(0, 12).map(p => ({ ...p, soldPrice: p.basePrice }));
+  t1.squad = sample;
+  const analysis = room.getPublicState().teams[0].analysis;
+  assert.ok(analysis.bestXI && typeof analysis.bestXI.avgRating === 'number');
+  assert.ok(analysis.fullSquad && analysis.fullSquad.count === 12);
+  assert.equal(analysis.fullSquad.benchCount, 12 - analysis.bestXI.count);
+  room.clearTimers();
+});
+
+test('WebSocket origin validation, schema validation, and failed join rate limiting', async () => {
+  const PORT = 3093;
+  const srv = spawn('node', ['server.js'], {
+    env: { ...process.env, PORT: String(PORT), MAX_FAILED_JOINS_PER_MIN: '3' }
+  });
+  await new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('Server start timeout')), 5000);
+    srv.stdout.on('data', (d) => {
+      if (d.toString().includes(String(PORT))) { clearTimeout(t); resolve(); }
+    });
+  });
+
+  try {
+    // 1. Unauthorized browser origin must be rejected
+    await assert.rejects(
+      new Promise((resolve, reject) => {
+        const badWs = new WebSocket(`ws://localhost:${PORT}`, { headers: { Origin: 'https://evil.example.com' } });
+        badWs.on('open', () => { badWs.close(); resolve(); });
+        badWs.on('unexpected-response', (_req, res) => reject(new Error(`HTTP_${res.statusCode}`)));
+        badWs.on('error', reject);
+      }),
+      /HTTP_403/
+    );
+
+    // 2. Authorized localhost origin succeeds and rejects malformed schema
+    const ws = new WebSocket(`ws://localhost:${PORT}`, { headers: { Origin: `http://localhost:${PORT}` } });
+    await new Promise(r => ws.on('open', r));
+
+    const nextMsg = () => new Promise(r => ws.once('message', raw => r(JSON.parse(raw.toString()))));
+
+    ws.send(JSON.stringify({ type: 12345 }));
+    const schemaErr = await nextMsg();
+    assert.match(schemaErr.message, /Malformed message schema/i);
+
+    // 3. Repeated failed JOIN_ROOM triggers IP-level rate limit
+    for (let i = 0; i < 3; i++) {
+      ws.send(JSON.stringify({ type: 'JOIN_ROOM', code: 'NOPE99', ownerName: 'A', teamName: 'B' }));
+      const e = await nextMsg();
+      assert.match(e.message, /not found/i);
+    }
+    ws.send(JSON.stringify({ type: 'JOIN_ROOM', code: 'NOPE99', ownerName: 'A', teamName: 'B' }));
+    const rateErr = await nextMsg();
+    assert.match(rateErr.message, /Too many failed room join attempts/i);
+
+    ws.close();
+  } finally {
+    srv.kill('SIGKILL');
+  }
 });
